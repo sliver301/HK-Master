@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.3 (not released yet)
+
+**New**
+- Microphone on / off (Settings > General): one shortcut, **Ctrl + Alt + M** by default, mutes every microphone in Windows at once, whatever app is using it, and unmutes them again. It is the same mute as in Windows' Sound settings, so it works in Teams, Zoom, Discord, the browser and the rest. A small note shows "Microphone off / on". The shortcut can be changed or switched off.
+
+**Changed**
+- General page: the left column is a little tighter, to make room for the Microphone section.
+
 ## 2.2.2
 
 **New**

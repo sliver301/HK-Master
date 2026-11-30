@@ -8,7 +8,7 @@
 ; Icons for the compiled exe: the app icon, plus both tray icons embedded as resources 300/301.
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.2
+;@Ahk2Exe-SetVersion 2.2.3
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -31,7 +31,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.2"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.3"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -162,6 +162,7 @@ ApplyAppMode()
 
 SetupCapsLock()
 SetupStartKey()
+SetupMic()
 SetupTray()
 OnMessage(0x20A, SliderWheel)          ; WM_MOUSEWHEEL
 RegisterHotstrings()
@@ -267,9 +268,85 @@ ReapplySettings(old) {
         try Hotkey(StartKeyHotkey(old.win.toggle), "Off")
         try Hotkey(StartKeyHotkey(old.win.once), "Off")
     }
+    if old.mic.enabled && (hk := MicHotkey(old.mic.keys))
+        try Hotkey(hk, "Off")
     SetupCapsLock()
     SetupStartKey()
+    SetupMic()
     RegisterHotstrings()
+}
+
+; =============================================================================
+;  Microphone on / off
+; =============================================================================
+; One shortcut (default Ctrl + Alt + M) mutes every microphone in Windows at once, whatever
+; app is using it, and unmutes them again. The default microphone decides which way: muted ->
+; all on, else all off. Uses Windows' own mute (Core Audio, IAudioEndpointVolume), the same
+; switch as in Sound settings.
+SetupMic() {
+    if cfg.mic.enabled && (hk := MicHotkey(cfg.mic.keys))
+        try Hotkey(hk, MicToggle, "On")
+}
+
+; A recorded shortcut ("^!{m}") as a hotkey ("^!m"); "" if it is not one key with modifiers
+; (a sequence can't be a hotkey), or if it is the settings shortcut.
+MicHotkey(keys) {
+    if !RegExMatch(keys, "^([\^!+#]*)\{([^{}]+)\}$", &m) || m[1] m[2] = "^!h"
+        return ""
+    return m[1] m[2]
+}
+
+MicToggle(*) {
+    try {
+        vols := MicVolumes()
+        if !vols.Length {
+            MicTip("No microphone found")
+            return
+        }
+        muted := 0
+        ComCall(15, vols[1], "int*", &muted)                     ; GetMute (the default microphone)
+        for v in vols
+            ComCall(14, v, "int", !muted, "ptr", 0)              ; SetMute
+        MicTip(muted ? "🎤  Microphone on" : "🎤  Microphone off")
+    } catch as e
+        MicTip("Microphone: " e.Message)
+}
+
+MicTip(text) {
+    ToolTip(text)
+    SetTimer(() => ToolTip(), -1500)
+}
+
+; The volume control (IAudioEndpointVolume) of every working microphone; the default one first.
+MicVolumes() {
+    iid := Buffer(16)
+    DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+    de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")   ; IMMDeviceEnumerator
+    vols := []
+    dev := 0
+    try ComCall(4, de, "int", 1, "int", 0, "ptr*", &dev)        ; GetDefaultAudioEndpoint(eCapture, eConsole)
+    if dev
+        vols.Push(MicVolume(dev, iid))
+    col := 0, n := 0
+    ComCall(3, de, "int", 1, "uint", 1, "ptr*", &col)            ; EnumAudioEndpoints(eCapture, ACTIVE)
+    ComCall(3, col, "uint*", &n)                                 ; GetCount
+    Loop n {
+        dev := 0
+        ComCall(4, col, "uint", A_Index - 1, "ptr*", &dev)       ; Item
+        vols.Push(MicVolume(dev, iid))
+    }
+    ObjRelease(col)
+    return vols
+}
+
+; Activates the volume control of a device (and lets go of the device).
+MicVolume(dev, iid) {
+    vol := 0
+    try ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &vol)   ; Activate(CLSCTX_ALL)
+    ObjRelease(dev)
+    if !vol
+        throw Error("could not open the microphone")
+    return ComValue(13, vol)                                     ; (released when no longer used)
 }
 
 ; =============================================================================
@@ -932,7 +1009,7 @@ Esc(s) => StrReplace(StrReplace(StrReplace(StrReplace(s, "\", "\\"), "`r`n", "`n
 Unesc(s) => StrReplace(StrReplace(StrReplace(s, "\\", Chr(1)), "\n", "`n"), Chr(1), "\")
 
 LoadConfig() {
-    c := {snippets: [], caps: {}, side: {}, fs: {}, win: {}}
+    c := {snippets: [], caps: {}, side: {}, fs: {}, win: {}, mic: {}}
 
     n := Rd("Snippets", "Count", "")
     if IsInteger(n) {
@@ -956,6 +1033,8 @@ LoadConfig() {
         c.accent := "windows"
     else if !RegExMatch(c.accent, "^[0-9A-F]{6}$")             ; (also the colour names of a 2.2.0 test build)
         c.accent := "0090FF"
+    c.mic.enabled := Rd("Mic", "Enabled", 1) = 1
+    c.mic.keys := Rd("Mic", "Keys", "^!{m}")
     c.win.enabled := Rd("StartKey", "Enabled", 1) = 1
     c.win.toggle := "Shift", c.win.once := "CapsLock"
     for m in START_MODS() {
@@ -1077,6 +1156,8 @@ SaveConfig(c) {
         IniWrite(Esc(s.text), INI, "Snippets", i "_Text")
     }
 
+    IniWrite(c.mic.enabled ? 1 : 0, INI, "Mic", "Enabled")
+    IniWrite(c.mic.keys, INI, "Mic", "Keys")
     IniWrite(c.win.enabled ? 1 : 0, INI, "StartKey", "Enabled")
     IniWrite(c.win.toggle, INI, "StartKey", "Toggle")
     IniWrite(c.win.once, INI, "StartKey", "Once")
@@ -1349,18 +1430,27 @@ ShowSettings(*) {
         Muted(g.AddText("x42 y285 w380", "Install the app to use this."))
     }
 
-    SecHeader(g, "x20 y310 w400", "Install")
-    g.AddText("x20 y342 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
-    instBtn := AddBtn(g, "x20 y368 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
+    SecHeader(g, "x20 y304 w400", "Install")
+    g.AddText("x20 y334 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
+    instBtn := AddBtn(g, "x20 y358 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
     instBtn.OnEvent("Click", (*) => (InstalledHere() ? UninstallApp() : InstallFlow()))
     if !A_IsCompiled
         BtnDisable(instBtn)
-    Muted(g.AddText("x182 y374 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
+    Muted(g.AddText("x182 y364 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
 
-    SecHeader(g, "x20 y430 w400", "Backup")
-    AddBtn(g, "x20 y460 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
+    SecHeader(g, "x20 y400 w400", "Backup")
+    AddBtn(g, "x20 y430 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
     AddBtn(g, "x+8 w120", "Import...").OnEvent("Click", (*) => ImportSettings(g))
-    Muted(g.AddText("x272 y466 w170", "All your settings."))
+    Muted(g.AddText("x272 y436 w170", "All your settings."))
+
+    ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
+    ; Ctrl / Alt / Shift / Win; a sequence of keys can't be a shortcut, so it is not used.
+    mk := PanelMark(g)
+    SecHeader(g, "x20 y476 w110", "Microphone")
+    micEn := AddCheck(g, 135, 477, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
+    micKb := KeyBox(g, "x20 y504 w170", u.mic.keys)
+    Muted(g.AddText("x226 y510 w200", "Mutes / unmutes every mic."))
+    pMic := PanelSince(g, mk)
 
     ; The right column (Updates ... Help) keeps its size and stays at the right edge when the
     ; window is made wider (all its controls are anchored "x" below).
@@ -1598,7 +1688,7 @@ ShowSettings(*) {
 
     ; Each section greyed out or not, by its switch.
     Panels() {
-        PanelState(pShift, shiftEn.Value), PanelState(pSideScroll, fsH.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value)
+        PanelState(pShift, shiftEn.Value), PanelState(pSideScroll, fsH.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value), PanelState(pMic, micEn.Value)
         PanelState(pSide, sideEn.Value), PanelState(pFast, fsEn.Value)
     }
 
@@ -1759,11 +1849,13 @@ ShowSettings(*) {
 
     ; Everything currently shown in the window, as a settings object (nothing is saved here).
     BuildConfig() {
-        c := {snippets: snips, caps: {}, side: {}, fs: {}, win: {}}
+        c := {snippets: snips, caps: {}, side: {}, fs: {}, win: {}, mic: {}}
         c.theme := cfg.theme
         c.glass := cfg.glass
         c.accent := cfg.accent
         c.start := startEn.Value
+        c.mic.enabled := micEn.Value
+        c.mic.keys := KeyBoxValue(micKb)
         c.win.enabled := winEn.Value
         c.win.toggle := START_MODS()[Max(1, winTog.sel)][1]
         c.win.once := START_MODS()[Max(1, winOnce.sel)][1]
@@ -1817,7 +1909,7 @@ ShowSettings(*) {
 ; Everything Apply saves, as one string (theme and Start with Windows apply at once, so they
 ; are left out). Two equal strings = nothing changed.
 ConfigSig(c) {
-    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once
+    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once "|" c.mic.enabled "|" c.mic.keys
     for k in ["wheelUp", "wheelDown", "mButton", "xButton2", "xButton1"]
         s .= "|" c.caps.%k%
     for x in c.snippets
@@ -1860,6 +1952,8 @@ ShortcutGuide(g) {
         Tip(c, "🔒", StartModName(cfg.win.toggle) " + Win", "Start key off / on")
         Tip(c, "🔓", StartModName(cfg.win.once) " + Win", "Start key once, while off")
     }
+    if cfg.mic.enabled && MicHotkey(cfg.mic.keys)
+        Tip(c, "🎤", PrettyKeys(cfg.mic.keys), "Microphone on / off")
     Tip(c, "⚙️", "Ctrl + Alt + H", "Open settings")
 
     c := col[2]

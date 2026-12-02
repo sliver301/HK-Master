@@ -279,7 +279,7 @@ ReapplySettings(old) {
 ; =============================================================================
 ;  Microphone on / off
 ; =============================================================================
-; One shortcut (default Ctrl + Alt + M) mutes every microphone in Windows at once, whatever
+; One shortcut (default Ctrl + Caps Lock) mutes every microphone in Windows at once, whatever
 ; app is using it, and unmutes them again. The default microphone decides which way: muted ->
 ; all on, else all off. Uses Windows' own mute (Core Audio, IAudioEndpointVolume), the same
 ; switch as in Sound settings.
@@ -288,12 +288,15 @@ SetupMic() {
         try Hotkey(hk, MicToggle, "On")
 }
 
-; A recorded shortcut ("^!{m}") as a hotkey ("^!m"); "" if it is not one key with modifiers
-; (a sequence can't be a hotkey), or if it is the settings shortcut.
+; A recorded shortcut as a hotkey: one key with modifiers ("^{CapsLock}" -> "^CapsLock"), or
+; two keys held one after the other ("{CapsLock}{Space}" -> "CapsLock & Space"). "" for
+; anything else (a longer sequence can't be a hotkey) and for the settings shortcut.
 MicHotkey(keys) {
-    if !RegExMatch(keys, "^([\^!+#]*)\{([^{}]+)\}$", &m) || m[1] m[2] = "^!h"
-        return ""
-    return m[1] m[2]
+    if RegExMatch(keys, "^([\^!+#]*)\{([^{}]+)\}$", &m)
+        return m[1] m[2] = "^!h" ? "" : m[1] m[2]
+    if RegExMatch(keys, "^\{([^{}]+)\}\{([^{}]+)\}$", &m) && m[1] != m[2]
+        return m[1] " & " m[2]
+    return ""
 }
 
 MicToggle(*) {
@@ -1034,7 +1037,9 @@ LoadConfig() {
     else if !RegExMatch(c.accent, "^[0-9A-F]{6}$")             ; (also the colour names of a 2.2.0 test build)
         c.accent := "0090FF"
     c.mic.enabled := Rd("Mic", "Enabled", 1) = 1
-    c.mic.keys := Rd("Mic", "Keys", "^!{m}")
+    c.mic.keys := Rd("Mic", "Keys", "^{CapsLock}")
+    if c.mic.keys = "^!{m}"                          ; the first test build's default (Ctrl + Alt + M)
+        c.mic.keys := "^{CapsLock}"
     c.win.enabled := Rd("StartKey", "Enabled", 1) = 1
     c.win.toggle := "Shift", c.win.once := "CapsLock"
     for m in START_MODS() {
@@ -1444,7 +1449,8 @@ ShowSettings(*) {
     Muted(g.AddText("x272 y436 w170", "All your settings."))
 
     ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
-    ; Ctrl / Alt / Shift / Win; a sequence of keys can't be a shortcut, so it is not used.
+    ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
+    ; a longer sequence can't be a shortcut, so it is not used.
     mk := PanelMark(g)
     SecHeader(g, "x20 y476 w110", "Microphone")
     micEn := AddCheck(g, 135, 477, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
@@ -5039,7 +5045,7 @@ PrettyKeys(keys) {
         return "(none)"
     static names := Map("Media_Play_Pause", "Play / Pause", "Media_Next", "Next track"
         , "Media_Prev", "Previous track", "Media_Stop", "Stop media", "Escape", "Esc"
-        , "Volume_Up", "Volume Up", "Volume_Down", "Volume Down", "Volume_Mute", "Mute")
+        , "Volume_Up", "Volume Up", "Volume_Down", "Volume Down", "Volume_Mute", "Mute", "CapsLock", "Caps Lock")
     groups := []
     lastMods := Chr(1)
     pos := 1

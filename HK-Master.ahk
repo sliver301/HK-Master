@@ -5,7 +5,8 @@
 ;  The compiled exe, run from anywhere else, offers to install itself into %APPDATA%\HK Master.
 ; =============================================================================
 #Requires AutoHotkey v2.0
-; Icons for the compiled exe: the app icon, plus both tray icons embedded as resources 300/301.
+; Icons for the compiled exe: the app icon, plus the tray icons embedded as resources 300/301
+; (302/303: with a red microphone instead of the gear, while the microphone is off).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
 ;@Ahk2Exe-SetVersion 2.2.3
@@ -13,6 +14,8 @@
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
 ;@Ahk2Exe-AddResource icons\tray-black.ico, 301
+;@Ahk2Exe-AddResource icons\tray-white-mic.ico, 302
+;@Ahk2Exe-AddResource icons\tray-black-mic.ico, 303
 ; The release notes, shown in the app (Settings > General > Release notes).
 ;@Ahk2Exe-AddResource CHANGELOG.md, CHANGELOG
 #SingleInstance Force
@@ -136,6 +139,7 @@ global REOPEN := 0           ; page / position / size to restore after that
 global BASE_SIG := ""        ; settings window: the saved settings, to tell when something changed
 global GUIDE := {hwnd: 0, pos: 0, total: 0, page: 0}     ; settings window: scrollable Shortcuts page
 global WIN_OFF := false        ; Start key (left Win) switched off (StartKeyToggle); on again at every start
+global MIC_MUTED := false      ; the microphone is off (Windows' mute): the tray icon shows a red microphone
 global CHORDS := []            ; shortcuts in any order (ChordAdd): {keys, fn, hks: [[condition, hotkey], ...]}
 global CHORD_KEY := ""         ; the key that last fired one of them, until it is let go (no repeats)
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
@@ -428,6 +432,33 @@ CapsUndo() {
 SetupMic() {
     if cfg.mic.enabled && MicUsable(cfg.mic.keys)
         ChordAdd(ChordKeys(cfg.mic.keys), MicToggle)
+    ; The tray icon follows the mute, also when it is changed elsewhere (Sound settings...).
+    SetTimer(MicWatch, cfg.mic.enabled ? 2000 : 0)
+    MicWatch()
+}
+
+MicWatch() {
+    global MIC_MUTED
+    now := cfg.mic.enabled && MicMuted()
+    if now != MIC_MUTED {
+        MIC_MUTED := now
+        UpdateTrayIcon()
+    }
+}
+
+; The default microphone is muted (Windows' own mute). False when there is none.
+MicMuted() {
+    try {
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        dev := 0
+        ComCall(4, de, "int", 1, "int", 0, "ptr*", &dev)        ; GetDefaultAudioEndpoint(eCapture, eConsole)
+        muted := 0
+        ComCall(15, MicVolume(dev, iid), "int*", &muted)          ; GetMute
+        return muted != 0
+    }
+    return false
 }
 
 ; A recorded shortcut that can be used: one or two keys with any of Ctrl / Shift / Alt / Win,
@@ -446,6 +477,7 @@ MicToggle(*) {
         for v in vols
             ComCall(14, v, "int", !muted, "ptr", 0)              ; SetMute
         MicOsd(!muted, muted ? "Microphone on" : "Microphone off")
+        MicWatch()                                               ; tray icon
     } catch as e
         MicOsd(true, "Microphone: " e.Message)
 }
@@ -1394,16 +1426,18 @@ SetupTray() {
     OnMessage(0x1A, (*) => (SetTimer(UpdateTrayIcon, -500), SetTimer(ApplyAppMode, -500)))   ; WM_SETTINGCHANGE: Windows theme may have changed
 }
 
-; White icon on a dark taskbar, black icon on a light one.
+; White icon on a dark taskbar, black icon on a light one; a red microphone in place of the
+; gear while the microphone is off.
 UpdateTrayIcon() {
     light := 0
     try light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")
     ; Braces needed: a "try" without them would swallow the "else" (v2's try has its own else).
     if A_IsCompiled {
-        try TraySetIcon(A_ScriptFullPath, light ? -301 : -300, true)      ; (true: kept while suspended)
+        try TraySetIcon(A_ScriptFullPath, -(light ? 301 : 300) - (MIC_MUTED ? 2 : 0), true)   ; (true: kept while suspended)
     } else {
-        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") ".ico", , true)
+        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
+    A_IconTip := APP_NAME (MIC_MUTED ? " (microphone off)" : "")
 }
 
 TogglePause(name, pos, menu) {

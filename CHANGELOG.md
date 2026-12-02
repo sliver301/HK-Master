@@ -4,6 +4,7 @@
 
 **New**
 - Microphone on / off (Settings > Keyboard & mouse): one shortcut, **Ctrl + Caps Lock** by default, mutes every microphone in Windows at once, whatever app is using it, and unmutes them again. It is the same mute as in Windows' Sound settings, so it works in Teams, Zoom, Discord, the browser and the rest. A small Windows 11 style notice with the microphone icon shows "Microphone off / on". The shortcut can be changed (for example to Caps Lock + Space) or switched off.
+- While the microphone is off, the tray icon shows a small red microphone in place of the gear (also when it was muted in Windows' Sound settings).
 
 **Changed**
 - The "Mouse & keys" settings page is now called "Keyboard & mouse".

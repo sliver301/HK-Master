@@ -3,10 +3,15 @@
 ## 2.2.3 (not released yet)
 
 **New**
-- Microphone on / off (Settings > General): one shortcut, **Ctrl + Caps Lock** by default, mutes every microphone in Windows at once, whatever app is using it, and unmutes them again. It is the same mute as in Windows' Sound settings, so it works in Teams, Zoom, Discord, the browser and the rest. A small note shows "Microphone off / on". The shortcut can be changed (for example to Caps Lock + Space) or switched off.
+- Microphone on / off (Settings > Keyboard & mouse): one shortcut, **Ctrl + Caps Lock** by default, mutes every microphone in Windows at once, whatever app is using it, and unmutes them again. It is the same mute as in Windows' Sound settings, so it works in Teams, Zoom, Discord, the browser and the rest. A small Windows 11 style notice with the microphone icon shows "Microphone off / on". The shortcut can be changed (for example to Caps Lock + Space) or switched off.
 
 **Changed**
-- General page: the left column is a little tighter, to make room for the Microphone section.
+- The "Mouse & keys" settings page is now called "Keyboard & mouse".
+- Side scroll (Ctrl + Shift + wheel) moved to the Fast scroll page.
+
+**Fixed**
+- Recording a shortcut now picks up combos with Ctrl, Shift and Caps Lock (the app's own shortcuts caught them first).
+- Closing the settings window while a shortcut was being recorded showed an error ("The control is destroyed").
 
 ## 2.2.2
 

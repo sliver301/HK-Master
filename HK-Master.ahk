@@ -303,21 +303,61 @@ MicToggle(*) {
     try {
         vols := MicVolumes()
         if !vols.Length {
-            MicTip("No microphone found")
+            MicOsd(true, "No microphone found")
             return
         }
         muted := 0
         ComCall(15, vols[1], "int*", &muted)                     ; GetMute (the default microphone)
         for v in vols
             ComCall(14, v, "int", !muted, "ptr", 0)              ; SetMute
-        MicTip(muted ? "🎤  Microphone on" : "🎤  Microphone off")
+        MicOsd(!muted, muted ? "Microphone on" : "Microphone off")
     } catch as e
-        MicTip("Microphone: " e.Message)
+        MicOsd(true, "Microphone: " e.Message)
 }
 
-MicTip(text) {
-    ToolTip(text)
-    SetTimer(() => ToolTip(), -1500)
+; Windows' own icon font: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10).
+MicIconFont() {
+    static name := ""
+    if name = "" {
+        fam := 0
+        Gp_Start()
+        name := DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", "Segoe Fluent Icons", "ptr", 0, "ptr*", &fam) = 0
+              ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"
+        if fam
+            DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+    }
+    return name
+}
+
+; A small notice near the bottom of the screen, like Windows 11's own: the microphone icon
+; (E720, crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
+; 1.5 s, or replaced by the next one.
+MicOsd(off, text) {
+    static osd := 0
+    try osd.Destroy()
+    ; Solid colours of Windows 11's own flyouts (the glass themes' black would show as black here).
+    dk := IsDarkTheme(), bgc := dk ? "2C2C2C" : "F9F9F9", fgc := dk ? "FFFFFF" : "1B1B1B"
+    k := A_ScreenDPI / 96
+    W := 230, H := 56
+    osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
+    osd.MarginX := 0, osd.MarginY := 0
+    osd.BackColor := bgc
+    pic := osd.AddText("x0 y0 w" W " h" H " +0xD", "")
+    pic.GetPos(, , &pw, &ph)
+    cv := Gp_Canvas(pw, ph, bgc, true)
+    Gp_Rect(cv, 0, 0, W, H, bgc)              ; solid: drawn pictures otherwise sit on the window colour
+    Gp_Text(cv, Chr(0xE720), 14, 0, 40, H, fgc, 22, false, 1, 4, MicIconFont())
+    if off {                                    ; the slash: a gap in the window colour, then the line
+        Gp_Line(cv, 18, 15, 46, 43, bgc, 5)
+        Gp_Line(cv, 18, 15, 46, 43, fgc, 2)
+    }
+    Gp_Text(cv, text, 62, 0, W - 72, H, fgc, 14, false, 0, 4)
+    SetBitmap(pic, Gp_Done(cv))
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 33, "int*", 2, "int", 4)   ; Windows 11: round corners
+    MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
+    osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 48 * k) " w" W " h" H)
+    me := osd
+    SetTimer(() => (osd = me ? (osd.Destroy(), osd := 0) : 0), -1500)
 }
 
 ; The volume control (IAudioEndpointVolume) of every working microphone; the default one first.
@@ -355,7 +395,7 @@ MicVolume(dev, iid) {
 ; =============================================================================
 ;  Start key (left Win)
 ; =============================================================================
-; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Mouse & keys):
+; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Keyboard & mouse):
 ;  - on / off (default Shift + Win or Win + Shift): switches the Start key off and on again.
 ;    It starts on.
 ;  - once (default Caps Lock + Win or Win + Caps Lock): while it is off, the Win key works for
@@ -1221,9 +1261,9 @@ UpdateTrayIcon() {
     try light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")
     ; Braces needed: a "try" without them would swallow the "else" (v2's try has its own else).
     if A_IsCompiled {
-        try TraySetIcon(A_ScriptFullPath, light ? -301 : -300)
+        try TraySetIcon(A_ScriptFullPath, light ? -301 : -300, true)      ; (true: kept while suspended)
     } else {
-        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") ".ico")
+        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") ".ico", , true)
     }
 }
 
@@ -1269,7 +1309,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Mouse && keys", "Fast scroll", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Keyboard && mouse", "Fast scroll", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -1306,21 +1346,15 @@ ShowSettings(*) {
     ; greyed out and doesn't respond (PanelState). PanelMark / PanelSince collect its controls;
     ; the switch itself stays as it is.
     shiftEn := AddCheck(g, 135, 59, u.caps.shiftToggle, "", 1, () => PanelState(pShift, shiftEn.Value))
-    Muted(g.AddText("x20 y84 w300", "Shift + Caps Lock turns it on / off."))
-    Muted(g.AddText("x20 y104 w300", "Caps Lock alone does nothing."))
+    Muted(g.AddText("x20 y82 w300", "Shift + Caps Lock turns it on / off."))
+    Muted(g.AddText("x20 y100 w300", "Caps Lock alone does nothing."))
     pShift := PanelSince(g, mk)
-
-    mk := PanelMark(g)
-    SecHeader(g, "x20 y134 w110", "Side scroll")              ; (its own switch; saved with fast scroll)
-    fsH := AddCheck(g, 135, 135, u.fs.hscroll, "", 1, () => PanelState(pSideScroll, fsH.Value))
-    Muted(g.AddText("x20 y160 w300", "Ctrl + Shift + wheel scrolls sideways."))
-    pSideScroll := PanelSince(g, mk)
 
     ; Start key (left Win): the key held with Win to switch it off / on, and to use it once
     ; while it is off. The two can't be the same key: picking the other's key swaps them.
     mk := PanelMark(g)
-    SecHeader(g, "x20 y192 w110", "Start key")
-    winEn := AddCheck(g, 135, 193, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
+    SecHeader(g, "x20 y126 w110", "Start key")
+    winEn := AddCheck(g, 135, 127, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
     modNames := []
     for m in START_MODS()
         modNames.Push(m[2])
@@ -1331,15 +1365,25 @@ ShowSettings(*) {
         if m[1] = u.win.once
             winOnceSel := i
     }
-    g.AddText("x20 y224 w110", "Off / on")
-    winTog := DropBtn(g, "x135 y218 w120", modNames, winTogSel)
-    Muted(g.AddText("x263 y224 w60", "+ Win"))
-    g.AddText("x20 y256 w110", "Once, while off")
-    winOnce := DropBtn(g, "x135 y250 w120", modNames, winOnceSel)
-    Muted(g.AddText("x263 y256 w60", "+ Win"))
+    g.AddText("x20 y158 w110", "Off / on")
+    winTog := DropBtn(g, "x135 y152 w120", modNames, winTogSel)
+    Muted(g.AddText("x263 y158 w60", "+ Win"))
+    g.AddText("x20 y190 w110", "Once, while off")
+    winOnce := DropBtn(g, "x135 y184 w120", modNames, winOnceSel)
+    Muted(g.AddText("x263 y190 w60", "+ Win"))
     winTog.onPick := (b, old) => (winOnce.sel = b.sel ? (winOnce.sel := old, winOnce.Text := winOnce.items[old]) : 0)
     winOnce.onPick := (b, old) => (winTog.sel = b.sel ? (winTog.sel := old, winTog.Text := winTog.items[old]) : 0)
     pWin := PanelSince(g, mk)
+
+    ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
+    ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
+    ; a longer sequence can't be a shortcut, so it is not used.
+    mk := PanelMark(g)
+    SecHeader(g, "x20 y224 w110", "Microphone")
+    micEn := AddCheck(g, 135, 225, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
+    g.AddText("x20 y256 w110", "Mute / unmute")
+    micKb := KeyBox(g, "x135 y250 w162", u.mic.keys)            ; (its × ends at 323)
+    pMic := PanelSince(g, mk)
 
     ; Media Control on the right. Its boxes sit at the page's right edge and follow it when the
     ; window is made wider; a thin line joins each label to its box (its menus open below the boxes).
@@ -1412,6 +1456,10 @@ ShowSettings(*) {
     Anchor(Muted(g.AddText("x506 y420 w300", "Revit and CAD canvases are skipped automatically.")), "x")
     RefreshEx()
     pFast := PanelSince(g, mk)
+    ; Side scroll: its own switch on the top line (on even with fast scroll off); stays at the
+    ; right edge when the window is made wider.
+    fsH := AddCheck(g, 460, 58, u.fs.hscroll, "Side scroll  (Ctrl + Shift + wheel)", 340)
+    Anchor(fsH, "x"), Anchor(fsH.lbl, "x")
     EndPage(4)
 
     ; ---- Page 5: general --------------------------------------------------------
@@ -1435,28 +1483,18 @@ ShowSettings(*) {
         Muted(g.AddText("x42 y285 w380", "Install the app to use this."))
     }
 
-    SecHeader(g, "x20 y304 w400", "Install")
-    g.AddText("x20 y334 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
-    instBtn := AddBtn(g, "x20 y358 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
+    SecHeader(g, "x20 y310 w400", "Install")
+    g.AddText("x20 y342 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
+    instBtn := AddBtn(g, "x20 y368 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
     instBtn.OnEvent("Click", (*) => (InstalledHere() ? UninstallApp() : InstallFlow()))
     if !A_IsCompiled
         BtnDisable(instBtn)
-    Muted(g.AddText("x182 y364 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
+    Muted(g.AddText("x182 y374 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
 
-    SecHeader(g, "x20 y400 w400", "Backup")
-    AddBtn(g, "x20 y430 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
+    SecHeader(g, "x20 y430 w400", "Backup")
+    AddBtn(g, "x20 y460 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
     AddBtn(g, "x+8 w120", "Import...").OnEvent("Click", (*) => ImportSettings(g))
-    Muted(g.AddText("x272 y436 w170", "All your settings."))
-
-    ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
-    ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
-    ; a longer sequence can't be a shortcut, so it is not used.
-    mk := PanelMark(g)
-    SecHeader(g, "x20 y476 w110", "Microphone")
-    micEn := AddCheck(g, 135, 477, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
-    micKb := KeyBox(g, "x20 y504 w170", u.mic.keys)
-    Muted(g.AddText("x226 y510 w200", "Mutes / unmutes every mic."))
-    pMic := PanelSince(g, mk)
+    Muted(g.AddText("x272 y466 w170", "All your settings."))
 
     ; The right column (Updates ... Help) keeps its size and stays at the right edge when the
     ; window is made wider (all its controls are anchored "x" below).
@@ -1694,7 +1732,7 @@ ShowSettings(*) {
 
     ; Each section greyed out or not, by its switch.
     Panels() {
-        PanelState(pShift, shiftEn.Value), PanelState(pSideScroll, fsH.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value), PanelState(pMic, micEn.Value)
+        PanelState(pShift, shiftEn.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value), PanelState(pMic, micEn.Value)
         PanelState(pSide, sideEn.Value), PanelState(pFast, fsEn.Value)
     }
 
@@ -1959,7 +1997,7 @@ ShortcutGuide(g) {
         Tip(c, "🔓", StartModName(cfg.win.once) " + Win", "Start key once, while off")
     }
     if cfg.mic.enabled && MicHotkey(cfg.mic.keys)
-        Tip(c, "🎤", PrettyKeys(cfg.mic.keys), "Microphone on / off")
+        Tip(c, Chr(0xE720), PrettyKeys(cfg.mic.keys), "Microphone on / off", MicIconFont())
     Tip(c, "⚙️", "Ctrl + Alt + H", "Open settings")
 
     c := col[2]
@@ -1999,11 +2037,12 @@ ShortcutGuide(g) {
     ; One row: icon, keys, what it does. Each piece is placed so the middle of what is actually
     ; drawn (measured with InkMid, not the font's line box) sits on the row's centre line.
     ; Never wraps; text that does not fit ends with "..." (0x4000); & is shown as is (0x80).
-    Tip(c, icon, keys, what) {
+    Tip(c, icon, keys, what, font := "Segoe UI Emoji") {
         k := 96 / A_ScreenDPI
         mid := c.y + 14
-        sg.SetFont("s14", "Segoe UI Emoji")
-        sg.AddText("x" (c.x + 2) " y" Round(mid - InkMid("Segoe UI Emoji", 14, false, icon) * k) " w32 h40 BackgroundTrans Center", icon)
+        sz := font = "Segoe UI Emoji" ? 14 : 13         ; (Windows' icon font: a little smaller)
+        sg.SetFont("s" sz, font)
+        sg.AddText("x" (c.x + 2) " y" Round(mid - InkMid(font, sz, false, icon) * k) " w32 h40 BackgroundTrans Center", icon)
         sg.SetFont("s9 bold", "Segoe UI")
         sg.AddText("x" (c.x + 40) " y" Round(mid - InkMid("Segoe UI", 9, true, "H") * k) " w170 h22 BackgroundTrans +0x4000 +0x80", keys)
         sg.SetFont("s9 norm", "Segoe UI")
@@ -3283,10 +3322,10 @@ Gp_Line(cv, x1, y1, x2, y2, hex, width := 1) {
 ; Text inside the box x, y, w, h, centred vertically. align: 0 left, 1 centre, 2 right. px = text height in pixels.
 ; hint: 3 = smoothed and snapped to the pixel grid (any background), 5 = ClearType (only on a
 ; solid fill, like a button's).
-Gp_Text(cv, text, x, y, w, h, hex, px := 12, bold := false, align := 1, hint := 3) {
+Gp_Text(cv, text, x, y, w, h, hex, px := 12, bold := false, align := 1, hint := 3, family := "Segoe UI") {
     k := cv.k
     fam := 0, font := 0, fmt := 0, br := 0
-    DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", "Segoe UI", "ptr", 0, "ptr*", &fam)
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", family, "ptr", 0, "ptr*", &fam)
     DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", px * k, "int", bold ? 1 : 0, "int", 2, "ptr*", &font)
     DllCall("gdiplus\GdipCreateStringFormat", "int", 0, "int", 0, "ptr*", &fmt)
     DllCall("gdiplus\GdipSetStringFormatAlign", "ptr", fmt, "int", align)
@@ -4067,7 +4106,7 @@ BtnHoverTick() {
         try BtnRender(BTN[h], true)
 }
 
-; The mouse with its side buttons, drawn for the Mouse & keys page. The whole picture
+; The mouse with its side buttons, drawn for the Keyboard & mouse page. The whole picture
 ; (labels + mouse) is centred in its 300-wide box.
 MouseArt(win, x, y) {
     pic := win.AddText("x" x " y" y " w300 h200 +0xD", "")
@@ -5006,7 +5045,12 @@ KeyBoxSetter(b, keys) => (*) => SetKeyBox(b, keys)
 ; key comes for 1 second (8 s for the first key). Modifiers alone are not keys; Esc as the
 ; first key cancels. Held keys are counted once (auto-repeat is ignored).
 RecordKeys(b, *) {
+    hw := b.Hwnd                                ; (b can't be read once its window is closed)
     st := {seq: "", count: 0, down: Map()}
+    ; The app's own shortcuts are paused meanwhile, else Ctrl + Caps Lock, Shift + Caps Lock...
+    ; would be caught by them and never reach the recorder.
+    wasSuspended := A_IsSuspended
+    Suspend(true)
     b.Text := "Press keys..."
     ih := InputHook("L0 T8")
     ih.KeyOpt("{All}", "NS")
@@ -5015,12 +5059,19 @@ RecordKeys(b, *) {
     ih.OnKeyUp := (hook, vk, sc) => (st.down.Has(vk) && st.down.Delete(vk))
     ih.Start()
     ih.Wait()
+    Suspend(wasSuspended)
+    if !DllCall("IsWindow", "ptr", hw)          ; the settings window was closed meanwhile
+        return
     if st.count
         SetKeyBox(b, st.seq)
     else
         b.Text := PrettyKeys(KeyBoxValue(b))
 
     KeyDown(hook, vk, sc) {
+        if !DllCall("IsWindow", "ptr", hw) {
+            hook.Stop()
+            return
+        }
         if st.down.Has(vk)
             return
         st.down[vk] := true

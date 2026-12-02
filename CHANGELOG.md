@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.4 (not released yet)
+## 2.2.4
 
 **New**
 - Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound of the app you are in a call with, and only that app, so you can still play a voice note in another app, and mutes the microphone. Press it again (or the mic shortcut) to undo. The microphone is muted with Windows' own mute, because Teams answers a muted app microphone by turning on its own Mute button and keeping it on. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". While deafened, the tray icon becomes big red headphones with a small mouse in the corner.

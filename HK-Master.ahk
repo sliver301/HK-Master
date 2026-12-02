@@ -116,6 +116,7 @@ OnMessage(0x20A, ScrollWheel)       ; WM_MOUSEWHEEL over one of them: scroll its
 global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
 global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
 global TB_H := 32                   ; its height (96-dpi units)
+global SET_H := 850                 ; the settings window's height (title bar included) its pages are laid out for
 OnMessage(0x83, TitledNcCalc)       ; WM_NCCALCSIZE: no Windows frame on those windows
 OnMessage(0x84, TitledHitTest)      ; WM_NCHITTEST: our title bar drags, the edges resize
 global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
@@ -1822,8 +1823,8 @@ ShowSettings(*) {
     ; ---- Page 2: text shortcuts -------------------------------------------------
     SecHeader(g, "x20 y56 w810", "Type a short code, get the full text")
     LvHeader(g, 20, 86, 810, [["You type", 160], ["You get", 600]])
-    lv := NewList(g, "x20 y112 w810 h388", ["You type", "You get"], "wh")
-    tBtn1 := AddBtn(g, "x20 y510 w90", "Add...")
+    lv := NewList(g, "x20 y112 w810 h606", ["You type", "You get"], "wh")
+    tBtn1 := AddBtn(g, "x20 y728 w90", "Add...")
     tBtn2 := AddBtn(g, "x+8 w90", "Edit...")
     tBtn3 := AddBtn(g, "x+8 w90", "Delete")
     tBtn1.OnEvent("Click", (*) => AddSnip()), tBtn2.OnEvent("Click", (*) => EditSnip()), tBtn3.OnEvent("Click", (*) => DelSnip())
@@ -1839,14 +1840,15 @@ ShowSettings(*) {
     ; greyed out and doesn't respond (PanelState). PanelMark / PanelSince collect its controls;
     ; the switch itself stays as it is.
     shiftEn := AddCheck(g, 135, 59, u.caps.shiftToggle, "", 1, () => PanelState(pShift, shiftEn.Value))
-    Muted(g.AddText("x20 y82 w300", "Only Shift + Caps Lock turns it on / off."))
+    Muted(g.AddText("x20 y86 w300", "Shift + Caps Lock turns it on / off."))
+    Muted(g.AddText("x20 y106 w300", "Caps Lock alone does nothing."))
     pShift := PanelSince(g, mk)
 
     ; Start key (left Win): the key held with Win to switch it off / on, and to use it once
     ; while it is off. The two can't be the same key: picking the other's key swaps them.
     mk := PanelMark(g)
-    SecHeader(g, "x20 y108 w110", "Start key")
-    winEn := AddCheck(g, 135, 109, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
+    SecHeader(g, "x20 y148 w110", "Start key")
+    winEn := AddCheck(g, 135, 149, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
     modNames := []
     for m in START_MODS()
         modNames.Push(m[2])
@@ -1857,12 +1859,12 @@ ShowSettings(*) {
         if m[1] = u.win.once
             winOnceSel := i
     }
-    g.AddText("x20 y140 w110", "Off / on")
-    winTog := DropBtn(g, "x135 y134 w120", modNames, winTogSel)
-    Muted(g.AddText("x263 y140 w60", "+ Win"))
-    g.AddText("x20 y172 w110", "Once, while off")
-    winOnce := DropBtn(g, "x135 y166 w120", modNames, winOnceSel)
-    Muted(g.AddText("x263 y172 w60", "+ Win"))
+    g.AddText("x20 y184 w110", "Off / on")
+    winTog := DropBtn(g, "x135 y178 w120", modNames, winTogSel)
+    Muted(g.AddText("x263 y184 w60", "+ Win"))
+    g.AddText("x20 y222 w110", "Once, while off")
+    winOnce := DropBtn(g, "x135 y216 w120", modNames, winOnceSel)
+    Muted(g.AddText("x263 y222 w60", "+ Win"))
     winTog.onPick := (b, old) => (winOnce.sel = b.sel ? (winOnce.sel := old, winOnce.Text := winOnce.items[old]) : 0)
     winOnce.onPick := (b, old) => (winTog.sel = b.sel ? (winTog.sel := old, winTog.Text := winTog.items[old]) : 0)
     pWin := PanelSince(g, mk)
@@ -1873,14 +1875,15 @@ ShowSettings(*) {
     mk := PanelMark(g)
     ; What it mutes: every microphone, or only the call's (CallFind; no call: every one). Deafen:
     ; the call's sound and microphone (DeafToggle); its box emptied = no deafen shortcut.
-    SecHeader(g, "x20 y204 w110", "Microphone")
-    micEn := AddCheck(g, 135, 205, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
-    g.AddText("x20 y236 w110", "Mute / unmute")
-    micKb := KeyBox(g, "x135 y230 w162", u.mic.keys)            ; (its × ends at 323)
-    g.AddText("x20 y268 w110", "What it mutes")
-    micMode := DropBtn(g, "x135 y262 w162", ["All microphones", "Only the call"], u.mic.mode = "call" ? 2 : 1)
-    g.AddText("x20 y300 w110", "Deafen the call")
-    deafKb := KeyBox(g, "x135 y294 w162", u.mic.deafKeys)
+    SecHeader(g, "x20 y272 w110", "Microphone")
+    micEn := AddCheck(g, 135, 273, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
+    g.AddText("x20 y308 w110", "Mute / unmute")
+    micKb := KeyBox(g, "x135 y302 w162", u.mic.keys)            ; (its × ends at 323)
+    g.AddText("x20 y346 w110", "What it mutes")
+    micMode := DropBtn(g, "x135 y340 w162", ["All microphones", "Only the call"], u.mic.mode = "call" ? 2 : 1)
+    g.AddText("x20 y384 w110", "Deafen the call")
+    deafKb := KeyBox(g, "x135 y378 w162", u.mic.deafKeys)
+    Muted(g.AddText("x20 y414 w310", "Deafen mutes only the call app's sound and mic."))
     pMic := PanelSince(g, mk)
 
     ; Media Control on the right. Its boxes sit at the page's right edge and follow it when the
@@ -1901,7 +1904,7 @@ ShowSettings(*) {
     capsEd := Map()
     for i, row in [["wheelUp", "Wheel up"], ["wheelDown", "Wheel down"], ["mButton", "Middle click"]
                  , ["xButton2", "Forward button"], ["xButton1", "Back button"]] {
-        y := 116 + (i - 1) * 32
+        y := 122 + (i - 1) * 38
         rowLbl := g.AddText("x345 y" (y + 4), row[2])
         kb := capsEd[row[1]] := KeyBox(g, "x460 y" y " w342", u.caps.%row[1]%, true)   ; × ends at 830
         Anchor(kb, "x"), Anchor(kb.clr, "x")
@@ -1910,20 +1913,20 @@ ShowSettings(*) {
     pMedia := PanelSince(g, mk)
 
     ; A line across the page; Side buttons below it: the mouse on the left, the apps on the right.
-    sepMk := Anchor(g.AddText("x20 y326 w810 h1"), "w"), sepMk.role := "line"
+    sepMk := Anchor(g.AddText("x20 y452 w810 h1"), "w"), sepMk.role := "line"
     mk := PanelMark(g)
-    SecHeader(g, "x20 y336 w110", "Side buttons")
-    sideEn := AddCheck(g, 135, 337, u.side.enabled, "", 1, () => PanelState(pSide, sideEn.Value))
-    Muted(g.AddText("x20 y362 w300", "Not in dialogs or File Explorer."))
-    MouseArt(g, 20, 380)
+    SecHeader(g, "x20 y468 w110", "Side buttons")
+    sideEn := AddCheck(g, 135, 469, u.side.enabled, "", 1, () => PanelState(pSide, sideEn.Value))
+    Muted(g.AddText("x20 y494 w300", "Not in dialogs or File Explorer."))
+    MouseArt(g, 20, 524)
 
     sides := []
     for e in u.side.list
         sides.Push({app: e.app, back: e.back, fwd: e.fwd, both: e.both})
-    LvHeader(g, 345, 336, 485, [["App", 150], ["Back", 110], ["Forward", 120], ["Both", 100]])
-    sideLv := NewList(g, "x345 y362 w485 h128", ["App", "Back", "Forward", "Both"], "wh")
+    LvHeader(g, 345, 468, 485, [["App", 150], ["Back", 110], ["Forward", 120], ["Both", 100]])
+    sideLv := NewList(g, "x345 y494 w485 h220", ["App", "Back", "Forward", "Both"], "wh")
     sideLv.off := false                                        ; true while Side buttons is switched off
-    sBtn1 := AddBtn(g, "x345 y500 w90", "Add...")
+    sBtn1 := AddBtn(g, "x345 y724 w90", "Add...")
     sBtn2 := AddBtn(g, "x+8 w90", "Edit...")
     sBtn3 := AddBtn(g, "x+8 w90", "Delete")
     sBtn1.OnEvent("Click", (*) => AddSide()), sBtn2.OnEvent("Click", (*) => EditSide()), sBtn3.OnEvent("Click", (*) => DelSide())
@@ -1946,7 +1949,7 @@ ShowSettings(*) {
     SecHeader(g, "x20 y288 w400", "Excluded apps")
     ; The list takes the extra width when the window is made wider; the buttons and notes keep
     ; their size and stay at the right edge.
-    exLv := NewList(g, "x20 y318 w470 h210", ["App"], "wh")
+    exLv := NewList(g, "x20 y318 w470 h428", ["App"], "wh")
     aBtn1 := Anchor(AddBtn(g, "x506 y318 w130", "Add app..."), "x")
     aBtn2 := Anchor(AddBtn(g, "x506 y354 w130", "Remove"), "x")
     aBtn1.OnEvent("Click", (*) => ChooseApp(g, AddExclude)), aBtn2.OnEvent("Click", (*) => DelExclude())
@@ -2024,8 +2027,8 @@ ShowSettings(*) {
     EndPage(5)
 
     ; ---- Bottom buttons (all pages) ---------------------------------------------
-    sep2 := Anchor(g.AddText("x10 y550 w830 h1"), "wy"), sep2.role := "line"
-    applyBtn := Anchor(AddBtn(g, "x636 y562 w100", "Apply", true), "xy")
+    sep2 := Anchor(g.AddText("x10 y768 w830 h1"), "wy"), sep2.role := "line"
+    applyBtn := Anchor(AddBtn(g, "x636 y780 w100", "Apply", true), "xy")
     applyBtn.OnEvent("Click", ApplyClick)
     closeBtn := Anchor(AddBtn(g, "x+8 w100", "Close"), "xy")
     closeBtn.danger := true                        ; red, both as Close and as Cancel
@@ -2039,9 +2042,12 @@ ShowSettings(*) {
         startEn.lbl.SetFont("c" ThemeColors().muted)          ; greyed out
     Panels()
     ShowPage(ro ? ro.page : 1)
-    ShowTitled(g, ro ? "x" ro.x " y" ro.y : "", ro ? ro.w : 850, ro ? ro.h : 600 + TB_H)
+    ; 850 x 850 (smaller only on a screen too short for it: then the bottom of a page may be cut).
+    MonitorGetWorkArea(MonitorGetPrimary(), , &wt, , &wb)
     sc := A_ScreenDPI / 96
-    g.Opt("+MinSize" Round(850 * sc) "x" Round((600 + TB_H) * sc))
+    fitH := Min(SET_H, Floor((wb - wt) / sc))
+    ShowTitled(g, ro ? "x" ro.x " y" ro.y : "", ro ? ro.w : 850, ro ? ro.h : fitH)
+    g.Opt("+MinSize" Round(850 * sc) "x" Round(fitH * sc))
     g.OnEvent("Size", GuiSize)
     g.GetClientPos(, , &cw, &ch)
     GuiSize(g, 0, cw, ch)
@@ -2061,7 +2067,7 @@ ShowSettings(*) {
         if minMax = -1
             return
         k := A_ScreenDPI / 96
-        dw := Round(w / k) - 850, dh := Round(h / k) - 600 - TB_H     ; (TB_H: our title bar)
+        dw := Round(w / k) - 850, dh := Round(h / k) - SET_H         ; (laid out for 850 x SET_H, title bar included)
         SendMessage(0x0B, 0, 0, gg)                     ; WM_SETREDRAW off: move everything, then paint once (no flashing)
         for hw, a in ANCH {
             if !DllCall("IsWindow", "ptr", hw)
@@ -2072,7 +2078,7 @@ ShowSettings(*) {
                 , "int", Round((a.h + (InStr(a.f, "h") ? dh : 0)) * k)
                 , "uint", 0x14)                         ; NOZORDER | NOACTIVATE
         }
-        PlaceGuide(guideWin, 10, 48 + TB_H, 830 + dw, 498 + dh)
+        PlaceGuide(guideWin, 10, 48 + TB_H, 830 + dw, 716 + dh)
         EggCheck()
         ScrollPlace(guideSb)
         if TITLED.Has(gg.Hwnd)                          ; maximise / restore picture
@@ -3497,7 +3503,7 @@ EGG_MIN_W() => 220                                       ; how wide the gap must
 ; The portal's picture, in the gap between the General page's columns (no width until the
 ; window is wider than at the start).
 EggAdd(g) {
-    c := g.AddText("x430 y58 w20 h480 +0xD", "")
+    c := g.AddText("x430 y58 w20 h698 +0xD", "")
     EGG.hwnd := c.Hwnd, EGG.ctrl := c, EGG.p := 0, EGG.last := 0, EGG.cols := []
     EggClear(true)
     return Anchor(c, "whg")
@@ -4611,7 +4617,7 @@ BtnHoverTick() {
 ; The mouse with its side buttons, drawn for the Keyboard & mouse page. The whole picture
 ; (labels + mouse) is centred in its 300-wide box.
 MouseArt(win, x, y) {
-    pic := win.AddText("x" x " y" y " w300 h162 +0xD", "")
+    pic := win.AddText("x" x " y" y " w300 h200 +0xD", "")
     pic.GetPos(, , &pw, &ph)
     pic.px := pw, pic.py := ph
     pic.drawFn := MouseArtDraw
@@ -4638,7 +4644,7 @@ MouseArtDraw(pic, hot := false) {
     Gp_Line(cv, mx - 20, 129, mx - 9, 129, ac, 1.5)
     Gp_Text(cv, "Forward  ›  Redo", mx - 142, 85, 120, 24, fg, 12, true, 2)
     Gp_Text(cv, "Back  ›  Undo", mx - 142, 117, 120, 24, fg, 12, true, 2)
-    Gp_Text(cv, "Both together  ›  Enter", mx - 172, 143, 150, 20, mu, 12, false, 2)
+    Gp_Text(cv, "Both together  ›  Enter", 0, 174, 300, 22, mu, 12, false, 1)
     SetBitmap(pic, Gp_Done(cv))
 }
 

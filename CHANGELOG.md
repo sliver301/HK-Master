@@ -9,7 +9,7 @@
 
 **Changed**
 - A shortcut that is part of a longer one (Ctrl + Caps Lock inside Ctrl + Shift + Caps Lock) now fires when you let go, so the longer one can still be pressed.
-- Keyboard & mouse page: the Caps Lock note is one line and the Side buttons section sits a little lower, to make room for the new Microphone rows.
+- The settings window opens at 850 x 850 (less only on a screen too short for it), and the Keyboard & mouse page uses the room: more space between its sections and rows, and a taller Side buttons list. The other pages' lists are taller too.
 
 ## 2.2.3
 

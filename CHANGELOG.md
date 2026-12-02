@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.4 (not released yet)
+
+**New**
+- Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound and the microphone of the app you are in a call with, and only that app, so you can still play or record a voice note in another app. Press it again to undo. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". The tray icon shows red headphones while deafened.
+- Microphone: a new "What it mutes" choice. "All microphones" works as before; "Only the call" mutes just the call app's microphone (with no call, every microphone).
+- When a call ends while it is deafened or muted, its sound and microphone come back on by themselves (Windows would otherwise keep that app muted next time).
+
+**Changed**
+- A shortcut that is part of a longer one (Ctrl + Caps Lock inside Ctrl + Shift + Caps Lock) now fires when you let go, so the longer one can still be pressed.
+- Keyboard & mouse page: the Caps Lock note is one line and the Side buttons section sits a little lower, to make room for the new Microphone rows.
+
 ## 2.2.3
 
 **New**

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="white"/>
+      <path d="M35,50 V46 A11,11 0 0 1 57,46 V50" fill="none" stroke="black" stroke-width="9.4" stroke-linecap="round"/><rect x="31" y="45" width="8.5" height="14" rx="3" fill="black" stroke="black" stroke-width="9"/><rect x="52.5" y="45" width="8.5" height="14" rx="3" fill="black" stroke="black" stroke-width="9"/></mask>
+<g fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+<g mask="url(#cut)"><rect x="5" y="3" width="32" height="50" rx="16" ry="16"/><line x1="21" y1="3" x2="21" y2="8"/><line x1="21" y1="16" x2="21" y2="20"/><line x1="5" y1="20" x2="37" y2="20"/><rect x="18.5" y="8" width="5" height="8" rx="2.5"/></g></g>
+<path d="M35,50 V46 A11,11 0 0 1 57,46 V50" fill="none" stroke="#ff4d4d" stroke-width="4" stroke-linecap="round"/><rect x="31" y="45" width="8.5" height="14" rx="3" fill="#ff4d4d"/><rect x="52.5" y="45" width="8.5" height="14" rx="3" fill="#ff4d4d"/></svg>

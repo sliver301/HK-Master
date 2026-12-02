@@ -147,7 +147,8 @@ global MIC_MUTED := false      ; the microphone is off (Windows' mute): the tray
 global CHORDS := []            ; shortcuts in any order (ChordAdd): {keys, fn, hks: [[condition, hotkey], ...]}
 global CHORD_KEY := ""         ; the key that last fired one of them, until it is let go (no repeats)
 global CHORD_WAIT := 0         ; a shortcut waiting for a key to be let go: a longer one may still follow
-global CALL_DEAF := ""         ; the app whose call is deafened (its sound and microphone muted), e.g. "WhatsApp.Root.exe"
+global CALL_DEAF := ""         ; the app whose call is deafened (its sound and the microphones muted), e.g. "WhatsApp.Root.exe"
+global DEAF_MICS := []         ; microphones muted by deafen (device ids), on again after undeafen (DeafMicsBack), kept in the INI
 global CALL_MIC := ""          ; the app whose call microphone alone is muted (Microphone: "Only the call")
 global CALL_FIX := Map()       ; apps still to unmute (exe -> "0" sound / "1" microphone / "01"), kept in the INI
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
@@ -664,12 +665,17 @@ MicVolume(dev, iid) {
 ; Windows remembers these per-app mutes, so whatever is muted here is written in the INI and
 ; undone when the call ends, when switched back, or at the next start (CALL_FIX).
 
-; Deafen: the call's sound and its microphone off (other apps keep theirs), or back on.
+; Deafen: the call's sound off (other apps keep theirs) and the microphones off, or back on.
+; The microphones are muted with Windows' own mute (as the mic shortcut does), not the call app's
+; microphone stream: Teams answers a muted stream by switching its own Mute button on, and keeps
+; it on after the stream is back. A Windows mute it follows both ways, as long as its sound is
+; back first; so undeafen gives back the sound, then the microphones 1 s later (tested in Teams).
 DeafToggle(*) {
     global CALL_DEAF
     if CALL_DEAF != "" {
         exe := CALL_DEAF, CALL_DEAF := ""
-        CallUnmute(exe, CALL_MIC = exe ? "0" : "01")    ; its microphone stays off if it was before
+        CallUnmute(exe, "0")
+        DeafMicsLater()
         MicOsd(false, "Sound on: " AppName(exe), 0xE7F6)
         MicWatch()
         return
@@ -679,10 +685,70 @@ DeafToggle(*) {
         MicOsd(true, "No call found", 0xE7F6)
         return
     }
-    CallMute(exe, "01")
+    CallMute(exe, "0")
+    DeafMicsOff()
     CALL_DEAF := exe
     CallSave()
     MicOsd(true, "Deafened: " AppName(exe), 0xE7F6)
+    MicWatch()
+}
+
+; Every working microphone that is on now: muted, and kept in DEAF_MICS (with those still waiting
+; to come back from the last undeafen).
+DeafMicsOff() {
+    global DEAF_MICS
+    SetTimer(DeafMicsBack, 0)                   ; (a pending "back on" would undo this)
+    try {
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)   ; IAudioEndpointVolume
+        col := 0, n := 0
+        ComCall(3, de, "int", 1, "uint", 1, "ptr*", &col)        ; EnumAudioEndpoints(eCapture, ACTIVE)
+        ComCall(3, col, "uint*", &n)
+        Loop n {
+            dev := 0, pid := 0
+            ComCall(4, col, "uint", A_Index - 1, "ptr*", &dev)
+            try {
+                ComCall(5, dev, "ptr*", &pid)                    ; GetId
+                id := StrGet(pid)
+                DllCall("ole32\CoTaskMemFree", "ptr", pid)
+                ObjAddRef(dev)                                   ; (MicVolume lets go of it)
+                vol := MicVolume(dev, iid), m := 0
+                ComCall(15, vol, "int*", &m)                     ; GetMute
+                if !m {
+                    ComCall(14, vol, "int", 1, "ptr", 0)         ; SetMute(true)
+                    DEAF_MICS.Push(id)
+                }
+            }
+            ObjRelease(dev)
+        }
+        ObjRelease(col)
+    }
+    CallSave()
+}
+
+; The microphones deafen muted: on again in 1 s (after the call's sound, see DeafToggle).
+DeafMicsLater() {
+    if DEAF_MICS.Length
+        SetTimer(DeafMicsBack, -1000)
+}
+
+DeafMicsBack() {
+    global DEAF_MICS
+    ids := DEAF_MICS, DEAF_MICS := []
+    try {
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+        for id in ids {
+            dev := 0
+            try {
+                ComCall(5, de, "wstr", id, "ptr*", &dev)         ; GetDevice (unplugged: skipped)
+                ComCall(14, MicVolume(dev, iid), "int", 0, "ptr", 0)   ; SetMute(false)
+            }
+        }
+    }
+    CallSave()
     MicWatch()
 }
 
@@ -817,12 +883,13 @@ CallFixTry() {
     CallSave()
 }
 
-; The call ended (the app no longer uses a microphone): its sound and microphone back on.
+; The call ended (the app no longer uses a microphone): its sound and the microphones back on.
 CallEnded(on) {
     global CALL_DEAF, CALL_MIC
     if CALL_DEAF != "" && !on.Has(CALL_DEAF) {
         exe := CALL_DEAF, CALL_DEAF := ""
-        CallUnmute(exe, "01")
+        CallUnmute(exe, "0")
+        DeafMicsLater()
         if CALL_MIC = exe
             CALL_MIC := ""
         MicOsd(false, "Call ended: sound back on", 0xE7F6)
@@ -841,19 +908,21 @@ CallUnmuteAll() {
     d := CALL_DEAF, m := CALL_MIC
     CALL_DEAF := "", CALL_MIC := ""
     if d != ""
-        CallUnmute(d, "01")
-    if m != "" && m != d
+        CallUnmute(d, "0")
+    if m != ""
         CallUnmute(m, "1")
+    DeafMicsLater()
     CallSave()
 }
 
-; [State] CallMuted = "WhatsApp.Root.exe:01|Teams.exe:1": what is muted now or still to unmute.
+; [State] CallMuted = "WhatsApp.Root.exe:0|Teams.exe:1": what is muted now or still to unmute;
+; [State] DeafMics: the microphones deafen muted (device ids).
 CallSave() {
     all := Map(), all.CaseSense := false
     for exe, flows in CALL_FIX
         all[exe] := flows
     if CALL_DEAF != ""
-        all[CALL_DEAF] := "01"
+        all[CALL_DEAF] := (all.Has(CALL_DEAF) ? all[CALL_DEAF] : "") "0"
     if CALL_MIC != ""
         all[CALL_MIC] := (all.Has(CALL_MIC) ? all[CALL_MIC] : "") "1"
     s := ""
@@ -864,6 +933,13 @@ CallSave() {
             IniDelete(INI, "State", "CallMuted")
         else
             IniWrite(s, INI, "State", "CallMuted")
+        ids := ""
+        for id in DEAF_MICS
+            ids .= (ids = "" ? "" : "|") id
+        if ids = ""
+            IniDelete(INI, "State", "DeafMics")
+        else
+            IniWrite(ids, INI, "State", "DeafMics")
     }
 }
 
@@ -874,6 +950,11 @@ CallRestore() {
             CALL_FIX[m[1]] := m[2]
     if CALL_FIX.Count
         CallFixTry()
+    for id in StrSplit(IniRead(INI, "State", "DeafMics", ""), "|")
+        if id != ""
+            DEAF_MICS.Push(id)
+    if DEAF_MICS.Length
+        DeafMicsBack()
 }
 
 ; =============================================================================
@@ -1939,7 +2020,7 @@ ShowSettings(*) {
     deafKb := Anchor(KeyBox(g, "x460 y346 w342", u.mic.deafKeys), "x")   ; × ends at 830
     Anchor(deafKb.clr, "x")
     LeaderLine(g, deafLbl, 460)
-    Anchor(Muted(g.AddText("x460 y386 w370", "Mutes only the call app's sound and microphone.")), "x")
+    Anchor(Muted(g.AddText("x460 y386 w370", "Mutes the call app's sound and the microphone.")), "x")
     pMic := PanelSince(g, mk)
 
     ; Media Control on the right. Its boxes sit at the page's right edge and follow it when the

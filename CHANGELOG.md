@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.4
+
+**New**
+- Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound of the app you are in a call with, and only that app, so you can still play a voice note in another app, and mutes the microphone. Press it again (or the mic shortcut) to undo. The microphone is muted with Windows' own mute, because Teams answers a muted app microphone by turning on its own Mute button and keeping it on. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". While deafened, the tray icon becomes big red headphones with a small mouse in the corner.
+- Microphone (Settings > Hotkeys): a new "What it mutes" choice. "All microphones" works as before; "Only the call" mutes just the call app's microphone (with no call, every microphone).
+- While the microphone is off, the tray icon is now a big red microphone with a small mouse in the corner. While muted or deafened, Windows 11 shows the icon on the taskbar even if it is normally hidden behind the ^ arrow; afterwards it goes back.
+- When a call ends while it is deafened or muted, its sound and microphone come back on by themselves (Windows would otherwise keep that app muted next time).
+
+**Changed**
+- A shortcut that is part of a longer one (Ctrl + Caps Lock inside Ctrl + Shift + Caps Lock) now fires when you let go, so the longer one can still be pressed.
+- Settings window: a little taller (746 px), laid out on an even grid. The Hotkeys page has three bands (Caps Lock / Start key beside Media Control; Microphone with mute on the left and deafen on the right; Side buttons), and the General page's sections are spread out evenly.
+- Settings pages renamed: "Keyboard & mouse" is now **Hotkeys**, and "Fast scroll" is now **Scrolling** (it has side scroll too).
+
 ## 2.2.3
 
 **New**

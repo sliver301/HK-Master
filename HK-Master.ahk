@@ -6,16 +6,19 @@
 ; =============================================================================
 #Requires AutoHotkey v2.0
 ; Icons for the compiled exe: the app icon, plus the tray icons embedded as resources 300/301
-; (302/303: with a red microphone instead of the gear, while the microphone is off).
+; (302/303: a big red microphone, while the microphone is off; 304/305: red headphones, while a
+; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.3
+;@Ahk2Exe-SetVersion 2.2.4
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
 ;@Ahk2Exe-AddResource icons\tray-black.ico, 301
 ;@Ahk2Exe-AddResource icons\tray-white-mic.ico, 302
 ;@Ahk2Exe-AddResource icons\tray-black-mic.ico, 303
+;@Ahk2Exe-AddResource icons\tray-white-deaf.ico, 304
+;@Ahk2Exe-AddResource icons\tray-black-deaf.ico, 305
 ; The release notes, shown in the app (Settings > General > Release notes).
 ;@Ahk2Exe-AddResource CHANGELOG.md, CHANGELOG
 #SingleInstance Force
@@ -34,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.3"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.4"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -113,6 +116,7 @@ OnMessage(0x20A, ScrollWheel)       ; WM_MOUSEWHEEL over one of them: scroll its
 global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
 global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
 global TB_H := 32                   ; its height (96-dpi units)
+global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
 OnMessage(0x83, TitledNcCalc)       ; WM_NCCALCSIZE: no Windows frame on those windows
 OnMessage(0x84, TitledHitTest)      ; WM_NCHITTEST: our title bar drags, the edges resize
 global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
@@ -142,6 +146,11 @@ global WIN_OFF := false        ; Start key (left Win) switched off (StartKeyTogg
 global MIC_MUTED := false      ; the microphone is off (Windows' mute): the tray icon shows a red microphone
 global CHORDS := []            ; shortcuts in any order (ChordAdd): {keys, fn, hks: [[condition, hotkey], ...]}
 global CHORD_KEY := ""         ; the key that last fired one of them, until it is let go (no repeats)
+global CHORD_WAIT := 0         ; a shortcut waiting for a key to be let go: a longer one may still follow
+global CALL_DEAF := ""         ; the app whose call is deafened (its sound and the microphones muted), e.g. "WhatsApp.Root.exe"
+global DEAF_MICS := []         ; microphones muted by deafen (device ids), on again after undeafen (DeafMicsBack), kept in the INI
+global CALL_MIC := ""          ; the app whose call microphone alone is muted (Microphone: "Only the call")
+global CALL_FIX := Map()       ; apps still to unmute (exe -> "0" sound / "1" microphone / "01"), kept in the INI
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
 ; Remote desktop / VM windows: a scroll message sent to them never reaches the remote PC
 ; (they only forward real input), so Shift + wheel is passed through untouched. Run the
@@ -169,6 +178,7 @@ ApplyAppMode()
 SetupChords()
 SetupCapsLock()
 SetupStartKey()
+CallRestore()
 SetupMic()
 SetupTray()
 OnMessage(0x20A, SliderWheel)          ; WM_MOUSEWHEEL
@@ -365,15 +375,34 @@ ChordHotkeys(k) => k = "Ctrl" ? ["~*LCtrl", "~*RCtrl"] : k = "Shift" ? ["~*LShif
 
 ChordIsDown(k) => k = "Win" ? GetKeyState("LWin", "P") || GetKeyState("RWin", "P") : GetKeyState(k, "P")
 
+; The other keys of the shortcut are held, and no other Ctrl / Shift / Alt / Win: Ctrl + Shift +
+; Caps Lock is not also Shift + Caps Lock.
 ChordOthersDown(ch, key, *) {
     for k in ch.keys
         if k != key && !ChordIsDown(k)
             return false
+    for m in ["Ctrl", "Shift", "Alt", "Win"]
+        if m != key && !ChordHas(ch.keys, m) && ChordIsDown(m)
+            return false
     return true
 }
 
+; Another shortcut has all of this one's keys and more (Ctrl + Caps Lock -> Ctrl + Shift + Caps Lock).
+ChordBigger(ch) {
+    for o in CHORDS
+        if o != ch && o.keys.Length > ch.keys.Length {
+            all := true
+            for k in ch.keys
+                if !ChordHas(o.keys, k)
+                    all := false
+            if all
+                return true
+        }
+    return false
+}
+
 ChordHit(ch, key, *) {
-    global CHORD_KEY
+    global CHORD_KEY, CHORD_WAIT
     if CHORD_KEY = key                          ; still held since it fired (auto-repeat)
         return
     CHORD_KEY := key
@@ -382,7 +411,30 @@ ChordHit(ch, key, *) {
         Send("{Blind}{vkE8}")                   ; letting go of Alt / Win won't open a menu or Start
     if key != "CapsLock" && ChordHas(ch.keys, "CapsLock") && !cfg.caps.shiftToggle
         CapsUndo()
+    ; Part of a longer shortcut (Ctrl + Caps Lock, Shift may follow): it fires when a key is let
+    ; go, unless the longer one fired first.
+    if ChordBigger(ch) {
+        CHORD_WAIT := ch
+        SetTimer(ChordWaitUp, 20)
+        return
+    }
+    CHORD_WAIT := 0
     ch.fn.Call()
+}
+
+ChordWaitUp() {
+    global CHORD_WAIT
+    if !CHORD_WAIT {
+        SetTimer(, 0)
+        return
+    }
+    for k in CHORD_WAIT.keys
+        if !ChordIsDown(k) {
+            ch := CHORD_WAIT, CHORD_WAIT := 0
+            SetTimer(, 0)
+            ch.fn.Call()
+            return
+        }
 }
 
 ChordUp() {
@@ -432,16 +484,37 @@ CapsUndo() {
 SetupMic() {
     if cfg.mic.enabled && MicUsable(cfg.mic.keys)
         ChordAdd(ChordKeys(cfg.mic.keys), MicToggle)
+    if cfg.mic.enabled && DeafUsable()
+        ChordAdd(ChordKeys(cfg.mic.deafKeys), DeafToggle)
+    if !cfg.mic.enabled && (CALL_DEAF != "" || CALL_MIC != "")
+        CallUnmuteAll()                         ; switched off: give the call its sound / microphone back
     ; The tray icon follows the mute, also when it is changed elsewhere (Sound settings...).
-    SetTimer(MicWatch, cfg.mic.enabled ? 2000 : 0)
+    SetTimer(MicWatch, cfg.mic.enabled || CALL_FIX.Count ? 2000 : 0)
     MicWatch()
 }
 
 MicWatch() {
     global MIC_MUTED
-    now := cfg.mic.enabled && MicMuted()
+    static miss := 0, deaf := ""
+    if CALL_FIX.Count
+        CallFixTry()
+    ; A call that ended while deafened / its microphone muted (no microphone stream for 4 s):
+    ; give the app its sound and microphone back, as Windows would keep them muted next time.
+    if CALL_DEAF != "" || CALL_MIC != "" {
+        on := CallMicApps()
+        miss := (CALL_DEAF != "" && !on.Has(CALL_DEAF)) || (CALL_MIC != "" && !on.Has(CALL_MIC)) ? miss + 1 : 0
+        if miss >= 2 {
+            miss := 0
+            CallEnded(on)
+        }
+    }
+    now := cfg.mic.enabled && (CALL_MIC != "" || MicMuted())
     if now != MIC_MUTED {
         MIC_MUTED := now
+        UpdateTrayIcon()
+    }
+    if deaf != CALL_DEAF {
+        deaf := CALL_DEAF
         UpdateTrayIcon()
     }
 }
@@ -465,7 +538,31 @@ MicMuted() {
 ; pressed in any order (see ChordKeys), and not Ctrl + Alt + H (settings).
 MicUsable(keys) => (k := ChordKeys(keys)).Length && !ChordSame(k, SETTINGS_KEYS())
 
+; The deafen shortcut can be used: not empty, not the settings one, not the same as mute.
+DeafUsable() => MicUsable(cfg.mic.deafKeys) && !ChordSame(ChordKeys(cfg.mic.deafKeys), ChordKeys(cfg.mic.keys))
+
 MicToggle(*) {
+    global CALL_MIC
+    if CALL_DEAF != "" {                        ; deafened: unmuting undeafens (as in Discord)
+        DeafToggle()
+        return
+    }
+    if CALL_MIC != "" {                         ; the call's microphone is off: on again
+        exe := CALL_MIC, CALL_MIC := ""
+        CallUnmute(exe, "1")
+        MicOsd(false, "Microphone on: " AppName(exe))
+        MicWatch()
+        return
+    }
+    ; "Only the call": mute the microphone of the app in a call; no call -> every microphone.
+    if cfg.mic.mode = "call" && !MicMuted() && (exe := CallFind()) != "" {
+        CallMute(exe, "1")
+        CALL_MIC := exe
+        CallSave()
+        MicOsd(true, "Microphone off: " AppName(exe))
+        MicWatch()
+        return
+    }
     try {
         vols := MicVolumes()
         if !vols.Length {
@@ -497,15 +594,15 @@ MicIconFont() {
 }
 
 ; A small notice near the bottom of the screen, like Windows 11's own: the microphone icon
-; (E720, crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
+; (E720; E7F6 headphones for deafen; crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
 ; 1.5 s, or replaced by the next one.
-MicOsd(off, text) {
+MicOsd(off, text, glyph := 0xE720) {
     static osd := 0
     try osd.Destroy()
     ; Solid colours of Windows 11's own flyouts (the glass themes' black would show as black here).
     dk := IsDarkTheme(), bgc := dk ? "2C2C2C" : "F9F9F9", fgc := dk ? "FFFFFF" : "1B1B1B"
     k := A_ScreenDPI / 96
-    W := 230, H := 56
+    W := 290, H := 56
     osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
     osd.MarginX := 0, osd.MarginY := 0
     osd.BackColor := bgc
@@ -513,7 +610,7 @@ MicOsd(off, text) {
     pic.GetPos(, , &pw, &ph)
     cv := Gp_Canvas(pw, ph, bgc, true)
     Gp_Rect(cv, 0, 0, W, H, bgc)              ; solid: drawn pictures otherwise sit on the window colour
-    Gp_Text(cv, Chr(0xE720), 14, 0, 40, H, fgc, 22, false, 1, 4, MicIconFont())
+    Gp_Text(cv, Chr(glyph), 14, 0, 40, H, fgc, 22, false, 1, 4, MicIconFont())
     if off {                                    ; the slash: a gap in the window colour, then the line
         Gp_Line(cv, 18, 15, 46, 43, bgc, 5)
         Gp_Line(cv, 18, 15, 46, 43, fgc, 2)
@@ -560,9 +657,310 @@ MicVolume(dev, iid) {
 }
 
 ; =============================================================================
+;  Calls: deafen, and the microphone of the call only
+; =============================================================================
+; Works with any app, no list of apps: an app that is using a microphone and playing sound at
+; the same time is in a call (Windows keeps a separate sound stream per app, IAudioSessionManager2;
+; the same switch as an app's mute in the Volume mixer). If two apps are, the one in front wins.
+; Windows remembers these per-app mutes, so whatever is muted here is written in the INI and
+; undone when the call ends, when switched back, or at the next start (CALL_FIX).
+
+; Deafen: the call's sound off (other apps keep theirs) and the microphones off, or back on.
+; The microphones are muted with Windows' own mute (as the mic shortcut does), not the call app's
+; microphone stream: Teams answers a muted stream by switching its own Mute button on, and keeps
+; it on after the stream is back. A Windows mute it follows both ways, as long as its sound is
+; back first; so undeafen gives back the sound, then the microphones 1 s later (tested in Teams).
+DeafToggle(*) {
+    global CALL_DEAF
+    if CALL_DEAF != "" {
+        exe := CALL_DEAF, CALL_DEAF := ""
+        CallUnmute(exe, "0")
+        DeafMicsLater()
+        MicOsd(false, "Sound on: " AppName(exe), 0xE7F6)
+        MicWatch()
+        return
+    }
+    exe := CallFind()
+    if exe = "" {
+        MicOsd(true, "No call found", 0xE7F6)
+        return
+    }
+    CallMute(exe, "0")
+    DeafMicsOff()
+    CALL_DEAF := exe
+    CallSave()
+    MicOsd(true, "Deafened: " AppName(exe), 0xE7F6)
+    MicWatch()
+}
+
+; Every working microphone that is on now: muted, and kept in DEAF_MICS (with those still waiting
+; to come back from the last undeafen).
+DeafMicsOff() {
+    global DEAF_MICS
+    SetTimer(DeafMicsBack, 0)                   ; (a pending "back on" would undo this)
+    try {
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)   ; IAudioEndpointVolume
+        col := 0, n := 0
+        ComCall(3, de, "int", 1, "uint", 1, "ptr*", &col)        ; EnumAudioEndpoints(eCapture, ACTIVE)
+        ComCall(3, col, "uint*", &n)
+        Loop n {
+            dev := 0, pid := 0
+            ComCall(4, col, "uint", A_Index - 1, "ptr*", &dev)
+            try {
+                ComCall(5, dev, "ptr*", &pid)                    ; GetId
+                id := StrGet(pid)
+                DllCall("ole32\CoTaskMemFree", "ptr", pid)
+                ObjAddRef(dev)                                   ; (MicVolume lets go of it)
+                vol := MicVolume(dev, iid), m := 0
+                ComCall(15, vol, "int*", &m)                     ; GetMute
+                if !m {
+                    ComCall(14, vol, "int", 1, "ptr", 0)         ; SetMute(true)
+                    DEAF_MICS.Push(id)
+                }
+            }
+            ObjRelease(dev)
+        }
+        ObjRelease(col)
+    }
+    CallSave()
+}
+
+; The microphones deafen muted: on again in 1 s (after the call's sound, see DeafToggle).
+DeafMicsLater() {
+    if DEAF_MICS.Length
+        SetTimer(DeafMicsBack, -1000)
+}
+
+DeafMicsBack() {
+    global DEAF_MICS
+    ids := DEAF_MICS, DEAF_MICS := []
+    try {
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+        for id in ids {
+            dev := 0
+            try {
+                ComCall(5, de, "wstr", id, "ptr*", &dev)         ; GetDevice (unplugged: skipped)
+                ComCall(14, MicVolume(dev, iid), "int", 0, "ptr", 0)   ; SetMute(false)
+            }
+        }
+    }
+    CallSave()
+    MicWatch()
+}
+
+; "WhatsApp.Root.exe" -> "WhatsApp"
+AppName(exe) => RegExReplace(exe, "i)(\.root)?\.exe$")
+
+; Every app sound stream on every working speaker (flow 0) and microphone (flow 1), except
+; Windows' own sounds and this app: [{exe, flow, active, vol}] (vol: ISimpleAudioVolume).
+AudioSessions() {
+    out := []
+    me := DllCall("GetCurrentProcessId")
+    try {
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}", "ptr", iid)   ; IAudioSessionManager2
+        for flow in [0, 1] {
+            col := 0, n := 0
+            ComCall(3, de, "int", flow, "uint", 1, "ptr*", &col)        ; EnumAudioEndpoints(ACTIVE)
+            ComCall(3, col, "uint*", &n)
+            Loop n {
+                dev := 0, mgr := 0, en := 0, cnt := 0
+                ComCall(4, col, "uint", A_Index - 1, "ptr*", &dev)
+                try ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &mgr)   ; Activate
+                if mgr {
+                    try {
+                        ComCall(5, mgr, "ptr*", &en)                    ; GetSessionEnumerator
+                        ComCall(3, en, "int*", &cnt)
+                        Loop cnt {
+                            ctl := 0
+                            ComCall(4, en, "int", A_Index - 1, "ptr*", &ctl)
+                            try {
+                                st := 0, pid := 0
+                                ComCall(3, ctl, "int*", &st)            ; GetState: 1 = active
+                                c2 := ComObjQuery(ctl, "{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")   ; IAudioSessionControl2
+                                if ComCall(15, c2) != 0 {               ; IsSystemSoundsSession: S_FALSE = an app
+                                    try ComCall(14, c2, "uint*", &pid)  ; GetProcessId
+                                    if pid && pid != me
+                                        out.Push({exe: ProcessGetName(pid), flow: flow, active: st = 1
+                                            , vol: ComObjQuery(ctl, "{87CE5498-68D6-44E5-9215-6DA47EF883D8}")})
+                                }
+                            }
+                            ObjRelease(ctl)
+                        }
+                    }
+                    if en
+                        ObjRelease(en)
+                    ObjRelease(mgr)
+                }
+                ObjRelease(dev)
+            }
+            ObjRelease(col)
+        }
+    }
+    return out
+}
+
+; Apps using a microphone right now (exe -> true).
+CallMicApps() {
+    on := Map(), on.CaseSense := false
+    for a in AudioSessions()
+        if a.flow = 1 && a.active
+            on[a.exe] := true
+    return on
+}
+
+; The app in a call (using a microphone and playing sound now), the one in front first; "" if none.
+CallFind() {
+    mic := Map(), mic.CaseSense := false
+    spk := Map(), spk.CaseSense := false
+    for a in AudioSessions()
+        if a.active {
+            if a.flow
+                mic[a.exe] := true
+            else
+                spk[a.exe] := true
+        }
+    fg := ""
+    try fg := WinGetProcessName("A")
+    found := ""
+    for exe in mic
+        if spk.Has(exe) {
+            if exe = fg
+                return exe
+            if found = ""
+                found := exe
+        }
+    return found
+}
+
+; Mute / unmute one app's streams. flows: "0" sound, "1" microphone, "01" both. Returns how many.
+AppMute(exe, flows, mute) {
+    n := 0
+    for a in AudioSessions()
+        if a.exe = exe && InStr(flows, a.flow)
+            try {
+                ComCall(5, a.vol, "int", mute ? 1 : 0, "ptr", 0)      ; SetMute
+                n += 1
+            }
+    return n
+}
+
+CallMute(exe, flows) {
+    if CALL_FIX.Has(exe)                        ; (a pending unmute would undo this)
+        CALL_FIX.Delete(exe)
+    AppMute(exe, flows, true)
+}
+
+; Unmute now; an app that has no such stream right now (closed) is done when it comes back.
+CallUnmute(exe, flows) {
+    left := ""
+    for f in StrSplit(flows)
+        if !AppMute(exe, f, false)
+            left .= f
+    if left != ""
+        CALL_FIX[exe] := (CALL_FIX.Has(exe) ? CALL_FIX[exe] : "") left
+    CallSave()
+    if CALL_FIX.Count
+        SetTimer(MicWatch, 2000)
+}
+
+CallFixTry() {
+    for exe, flows in CALL_FIX.Clone() {
+        left := ""
+        for f in StrSplit(flows)
+            if !InStr(left, f) && !AppMute(exe, f, false)
+                left .= f
+        if left = ""
+            CALL_FIX.Delete(exe)
+        else
+            CALL_FIX[exe] := left
+    }
+    CallSave()
+}
+
+; The call ended (the app no longer uses a microphone): its sound and the microphones back on.
+CallEnded(on) {
+    global CALL_DEAF, CALL_MIC
+    if CALL_DEAF != "" && !on.Has(CALL_DEAF) {
+        exe := CALL_DEAF, CALL_DEAF := ""
+        CallUnmute(exe, "0")
+        DeafMicsLater()
+        if CALL_MIC = exe
+            CALL_MIC := ""
+        MicOsd(false, "Call ended: sound back on", 0xE7F6)
+    }
+    if CALL_MIC != "" && !on.Has(CALL_MIC) {
+        exe := CALL_MIC, CALL_MIC := ""
+        CallUnmute(exe, "1")
+        MicOsd(false, "Call ended: microphone on")
+    }
+    CallSave()
+}
+
+; Everything muted here back on (the Microphone option was switched off).
+CallUnmuteAll() {
+    global CALL_DEAF, CALL_MIC
+    d := CALL_DEAF, m := CALL_MIC
+    CALL_DEAF := "", CALL_MIC := ""
+    if d != ""
+        CallUnmute(d, "0")
+    if m != ""
+        CallUnmute(m, "1")
+    DeafMicsLater()
+    CallSave()
+}
+
+; [State] CallMuted = "WhatsApp.Root.exe:0|Teams.exe:1": what is muted now or still to unmute;
+; [State] DeafMics: the microphones deafen muted (device ids).
+CallSave() {
+    all := Map(), all.CaseSense := false
+    for exe, flows in CALL_FIX
+        all[exe] := flows
+    if CALL_DEAF != ""
+        all[CALL_DEAF] := (all.Has(CALL_DEAF) ? all[CALL_DEAF] : "") "0"
+    if CALL_MIC != ""
+        all[CALL_MIC] := (all.Has(CALL_MIC) ? all[CALL_MIC] : "") "1"
+    s := ""
+    for exe, flows in all
+        s .= (s = "" ? "" : "|") exe ":" flows
+    try {
+        if s = ""
+            IniDelete(INI, "State", "CallMuted")
+        else
+            IniWrite(s, INI, "State", "CallMuted")
+        ids := ""
+        for id in DEAF_MICS
+            ids .= (ids = "" ? "" : "|") id
+        if ids = ""
+            IniDelete(INI, "State", "DeafMics")
+        else
+            IniWrite(ids, INI, "State", "DeafMics")
+    }
+}
+
+; At start: whatever the last run left muted (closed while deafened...) is unmuted.
+CallRestore() {
+    for item in StrSplit(IniRead(INI, "State", "CallMuted", ""), "|")
+        if RegExMatch(item, "^(.+):([01]+)$", &m)
+            CALL_FIX[m[1]] := m[2]
+    if CALL_FIX.Count
+        CallFixTry()
+    for id in StrSplit(IniRead(INI, "State", "DeafMics", ""), "|")
+        if id != ""
+            DEAF_MICS.Push(id)
+    if DEAF_MICS.Length
+        DeafMicsBack()
+}
+
+; =============================================================================
 ;  Start key (left Win)
 ; =============================================================================
-; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Keyboard & mouse):
+; Two shortcuts, each a key + the left Win key, in either order (keys chosen on the Hotkeys page):
 ;  - on / off (default Shift + Win or Win + Shift): switches the Start key off and on again.
 ;    It starts on.
 ;  - once (default Caps Lock + Win or Win + Caps Lock): while it is off, the Win key works for
@@ -1251,6 +1649,8 @@ LoadConfig() {
     c.mic.keys := Rd("Mic", "Keys", "^{CapsLock}")
     if c.mic.keys = "^!{m}"                          ; the first test build's default (Ctrl + Alt + M)
         c.mic.keys := "^{CapsLock}"
+    c.mic.mode := Rd("Mic", "Mode", "all") = "call" ? "call" : "all"   ; all microphones / only the call's
+    c.mic.deafKeys := Rd("Mic", "DeafenKeys", "^+{CapsLock}")
     c.win.enabled := Rd("StartKey", "Enabled", 1) = 1
     c.win.toggle := "Shift", c.win.once := "CapsLock"
     for m in START_MODS() {
@@ -1374,6 +1774,8 @@ SaveConfig(c) {
 
     IniWrite(c.mic.enabled ? 1 : 0, INI, "Mic", "Enabled")
     IniWrite(c.mic.keys, INI, "Mic", "Keys")
+    IniWrite(c.mic.mode, INI, "Mic", "Mode")
+    IniWrite(c.mic.deafKeys, INI, "Mic", "DeafenKeys")
     IniWrite(c.win.enabled ? 1 : 0, INI, "StartKey", "Enabled")
     IniWrite(c.win.toggle, INI, "StartKey", "Toggle")
     IniWrite(c.win.once, INI, "StartKey", "Once")
@@ -1426,18 +1828,70 @@ SetupTray() {
     OnMessage(0x1A, (*) => (SetTimer(UpdateTrayIcon, -500), SetTimer(ApplyAppMode, -500)))   ; WM_SETTINGCHANGE: Windows theme may have changed
 }
 
-; White icon on a dark taskbar, black icon on a light one; a red microphone in place of the
-; gear while the microphone is off.
+; White icon on a dark taskbar, black icon on a light one. While a call is deafened: big red
+; headphones with a small solid mouse in the corner; while the microphone is off: the same with
+; a red microphone.
 UpdateTrayIcon() {
     light := 0
     try light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")
     ; Braces needed: a "try" without them would swallow the "else" (v2's try has its own else).
     if A_IsCompiled {
-        try TraySetIcon(A_ScriptFullPath, -(light ? 301 : 300) - (MIC_MUTED ? 2 : 0), true)   ; (true: kept while suspended)
+        try TraySetIcon(A_ScriptFullPath, -(light ? 301 : 300) - (CALL_DEAF != "" ? 4 : MIC_MUTED ? 2 : 0), true)   ; (true: kept while suspended)
     } else {
-        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (MIC_MUTED ? "-mic" : "") ".ico", , true)
+        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (CALL_DEAF != "" ? "-deaf" : MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
-    A_IconTip := APP_NAME (MIC_MUTED ? " (microphone off)" : "")
+    A_IconTip := APP_NAME (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
+    TrayPin(CALL_DEAF != "" || MIC_MUTED)
+}
+
+; Windows 11 tucks tray icons away behind the ^ arrow. While the microphone is off or a call is
+; deafened, HK-Master's icon is put on the taskbar itself (IsPromoted = 1 in its entry under
+; NotifyIconSettings: the switch in Settings > Personalization > Taskbar > Other system tray
+; icons), and put back as it was afterwards. What was changed is kept in the INI ([State]
+; TrayPinned), so a restart puts it back too. Windows 10 has no such entries: nothing happens.
+TrayPin(on) {
+    static base := "HKCU\Control Panel\NotifyIconSettings"
+    saved := ""
+    try saved := IniRead(INI, "State", "TrayPinned", "")
+    if on {
+        if saved != ""                          ; (already done)
+            return
+        SplitPath(A_IsCompiled ? A_ScriptFullPath : A_AhkPath, &me)
+        try Loop Reg, base, "K" {
+            key := base "\" A_LoopRegName
+            path := "", tip := "", was := ""
+            try path := RegRead(key, "ExecutablePath")
+            SplitPath(path, &fn)
+            if fn != me
+                continue
+            try tip := RegRead(key, "InitialTooltip")
+            if !A_IsCompiled && !InStr(tip, APP_NAME)        ; (other AutoHotkey scripts share the exe)
+                continue
+            try was := RegRead(key, "IsPromoted")
+            if was = 1                          ; already on the taskbar: leave it
+                continue
+            RegWrite(1, "REG_DWORD", key, "IsPromoted")
+            saved .= A_LoopRegName ":" was "|"
+        }
+        try IniWrite(saved = "" ? "-" : saved, INI, "State", "TrayPinned")
+        return
+    }
+    if saved = ""
+        return
+    for item in StrSplit(saved, "|")
+        if RegExMatch(item, "^(.+):(\d*)$", &m) {
+            key := base "\" m[1], now := ""
+            try now := RegRead(key, "IsPromoted")
+            if now != 1                         ; changed by hand meanwhile: leave it
+                continue
+            ; (braces: v2's "try" has its own "else")
+            if m[2] = "" {
+                try RegDelete(key, "IsPromoted")
+            } else {
+                try RegWrite(m[2], "REG_DWORD", key, "IsPromoted")
+            }
+        }
+    try IniDelete(INI, "State", "TrayPinned")
 }
 
 TogglePause(name, pos, menu) {
@@ -1482,7 +1936,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Keyboard && mouse", "Fast scroll", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Scrolling", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -1502,8 +1956,8 @@ ShowSettings(*) {
     ; ---- Page 2: text shortcuts -------------------------------------------------
     SecHeader(g, "x20 y56 w810", "Type a short code, get the full text")
     LvHeader(g, 20, 86, 810, [["You type", 160], ["You get", 600]])
-    lv := NewList(g, "x20 y112 w810 h388", ["You type", "You get"], "wh")
-    tBtn1 := AddBtn(g, "x20 y510 w90", "Add...")
+    lv := NewList(g, "x20 y112 w810 h502", ["You type", "You get"], "wh")
+    tBtn1 := AddBtn(g, "x20 y624 w90", "Add...")
     tBtn2 := AddBtn(g, "x+8 w90", "Edit...")
     tBtn3 := AddBtn(g, "x+8 w90", "Delete")
     tBtn1.OnEvent("Click", (*) => AddSnip()), tBtn2.OnEvent("Click", (*) => EditSnip()), tBtn3.OnEvent("Click", (*) => DelSnip())
@@ -1519,15 +1973,15 @@ ShowSettings(*) {
     ; greyed out and doesn't respond (PanelState). PanelMark / PanelSince collect its controls;
     ; the switch itself stays as it is.
     shiftEn := AddCheck(g, 135, 59, u.caps.shiftToggle, "", 1, () => PanelState(pShift, shiftEn.Value))
-    Muted(g.AddText("x20 y82 w300", "Shift + Caps Lock turns it on / off."))
-    Muted(g.AddText("x20 y100 w300", "Caps Lock alone does nothing."))
+    Muted(g.AddText("x20 y84 w300", "Shift + Caps Lock turns it on / off."))
+    Muted(g.AddText("x20 y102 w300", "Caps Lock alone does nothing."))
     pShift := PanelSince(g, mk)
 
     ; Start key (left Win): the key held with Win to switch it off / on, and to use it once
     ; while it is off. The two can't be the same key: picking the other's key swaps them.
     mk := PanelMark(g)
-    SecHeader(g, "x20 y126 w110", "Start key")
-    winEn := AddCheck(g, 135, 127, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
+    SecHeader(g, "x20 y144 w110", "Start key")
+    winEn := AddCheck(g, 135, 145, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
     modNames := []
     for m in START_MODS()
         modNames.Push(m[2])
@@ -1538,12 +1992,12 @@ ShowSettings(*) {
         if m[1] = u.win.once
             winOnceSel := i
     }
-    g.AddText("x20 y158 w110", "Off / on")
-    winTog := DropBtn(g, "x135 y152 w120", modNames, winTogSel)
-    Muted(g.AddText("x263 y158 w60", "+ Win"))
-    g.AddText("x20 y190 w110", "Once, while off")
-    winOnce := DropBtn(g, "x135 y184 w120", modNames, winOnceSel)
-    Muted(g.AddText("x263 y190 w60", "+ Win"))
+    g.AddText("x20 y182 w110", "Off / on")
+    winTog := DropBtn(g, "x135 y176 w120", modNames, winTogSel)
+    Muted(g.AddText("x263 y182 w60", "+ Win"))
+    g.AddText("x20 y216 w110", "Once, while off")
+    winOnce := DropBtn(g, "x135 y210 w120", modNames, winOnceSel)
+    Muted(g.AddText("x263 y216 w60", "+ Win"))
     winTog.onPick := (b, old) => (winOnce.sel = b.sel ? (winOnce.sel := old, winOnce.Text := winOnce.items[old]) : 0)
     winOnce.onPick := (b, old) => (winTog.sel = b.sel ? (winTog.sel := old, winTog.Text := winTog.items[old]) : 0)
     pWin := PanelSince(g, mk)
@@ -1551,11 +2005,22 @@ ShowSettings(*) {
     ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
     ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
     ; any order works (see ChordKeys); three or more keys besides the modifiers are not used.
+    ; What it mutes: every microphone, or only the call's (CallFind; no call: every one). Deafen:
+    ; the call's sound and microphone (DeafToggle); its box emptied = no deafen shortcut.
+    ; A band across the page: mute on the left, deafen on the right (like Media Control's rows).
+    micSep := Anchor(g.AddText("x20 y298 w810 h1"), "w"), micSep.role := "line"
     mk := PanelMark(g)
-    SecHeader(g, "x20 y224 w110", "Microphone")
-    micEn := AddCheck(g, 135, 225, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
-    g.AddText("x20 y256 w110", "Mute / unmute")
-    micKb := KeyBox(g, "x135 y250 w162", u.mic.keys)            ; (its × ends at 323)
+    SecHeader(g, "x20 y314 w110", "Microphone")
+    micEn := AddCheck(g, 135, 315, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
+    g.AddText("x20 y352 w110", "Mute / unmute")
+    micKb := KeyBox(g, "x135 y346 w162", u.mic.keys)            ; (its × ends at 323)
+    g.AddText("x20 y386 w110", "What it mutes")
+    micMode := DropBtn(g, "x135 y380 w190", ["All microphones", "Only the call"], u.mic.mode = "call" ? 2 : 1)
+    deafLbl := g.AddText("x345 y352", "Deafen the call")
+    deafKb := Anchor(KeyBox(g, "x460 y346 w342", u.mic.deafKeys), "x")   ; × ends at 830
+    Anchor(deafKb.clr, "x")
+    LeaderLine(g, deafLbl, 460)
+    Anchor(Muted(g.AddText("x460 y386 w370", "Mutes the call app's sound and the microphone.")), "x")
     pMic := PanelSince(g, mk)
 
     ; Media Control on the right. Its boxes sit at the page's right edge and follow it when the
@@ -1576,7 +2041,7 @@ ShowSettings(*) {
     capsEd := Map()
     for i, row in [["wheelUp", "Wheel up"], ["wheelDown", "Wheel down"], ["mButton", "Middle click"]
                  , ["xButton2", "Forward button"], ["xButton1", "Back button"]] {
-        y := 116 + (i - 1) * 32
+        y := 116 + (i - 1) * 34
         rowLbl := g.AddText("x345 y" (y + 4), row[2])
         kb := capsEd[row[1]] := KeyBox(g, "x460 y" y " w342", u.caps.%row[1]%, true)   ; × ends at 830
         Anchor(kb, "x"), Anchor(kb.clr, "x")
@@ -1585,20 +2050,20 @@ ShowSettings(*) {
     pMedia := PanelSince(g, mk)
 
     ; A line across the page; Side buttons below it: the mouse on the left, the apps on the right.
-    sepMk := Anchor(g.AddText("x20 y288 w810 h1"), "w"), sepMk.role := "line"
+    sepMk := Anchor(g.AddText("x20 y426 w810 h1"), "w"), sepMk.role := "line"
     mk := PanelMark(g)
-    SecHeader(g, "x20 y300 w110", "Side buttons")
-    sideEn := AddCheck(g, 135, 301, u.side.enabled, "", 1, () => PanelState(pSide, sideEn.Value))
-    Muted(g.AddText("x20 y326 w300", "Not in dialogs or File Explorer."))
-    MouseArt(g, 20, 346)
+    SecHeader(g, "x20 y442 w110", "Side buttons")
+    sideEn := AddCheck(g, 135, 443, u.side.enabled, "", 1, () => PanelState(pSide, sideEn.Value))
+    Muted(g.AddText("x20 y468 w300", "Not in dialogs or File Explorer."))
+    MouseArt(g, 20, 488)
 
     sides := []
     for e in u.side.list
         sides.Push({app: e.app, back: e.back, fwd: e.fwd, both: e.both})
-    LvHeader(g, 345, 300, 485, [["App", 150], ["Back", 110], ["Forward", 120], ["Both", 100]])
-    sideLv := NewList(g, "x345 y326 w485 h164", ["App", "Back", "Forward", "Both"], "wh")
+    LvHeader(g, 345, 442, 485, [["App", 150], ["Back", 110], ["Forward", 120], ["Both", 100]])
+    sideLv := NewList(g, "x345 y468 w485 h134", ["App", "Back", "Forward", "Both"], "wh")
     sideLv.off := false                                        ; true while Side buttons is switched off
-    sBtn1 := AddBtn(g, "x345 y500 w90", "Add...")
+    sBtn1 := AddBtn(g, "x345 y612 w90", "Add...")
     sBtn2 := AddBtn(g, "x+8 w90", "Edit...")
     sBtn3 := AddBtn(g, "x+8 w90", "Delete")
     sBtn1.OnEvent("Click", (*) => AddSide()), sBtn2.OnEvent("Click", (*) => EditSide()), sBtn3.OnEvent("Click", (*) => DelSide())
@@ -1621,7 +2086,7 @@ ShowSettings(*) {
     SecHeader(g, "x20 y288 w400", "Excluded apps")
     ; The list takes the extra width when the window is made wider; the buttons and notes keep
     ; their size and stay at the right edge.
-    exLv := NewList(g, "x20 y318 w470 h210", ["App"], "wh")
+    exLv := NewList(g, "x20 y318 w470 h324", ["App"], "wh")
     aBtn1 := Anchor(AddBtn(g, "x506 y318 w130", "Add app..."), "x")
     aBtn2 := Anchor(AddBtn(g, "x506 y354 w130", "Remove"), "x")
     aBtn1.OnEvent("Click", (*) => ChooseApp(g, AddExclude)), aBtn2.OnEvent("Click", (*) => DelExclude())
@@ -1648,26 +2113,26 @@ ShowSettings(*) {
     Muted(g.AddText("x226 y200 w58 Right", "Accent"))
     AccentButton(g, 292, 194, 128, PickAccent)
 
-    SecHeader(g, "x20 y232 w400", "Startup")
-    startEn := AddCheck(g, 20, 262, InstalledHere() ? (u.HasOwnProp("start") ? u.start : StartupOn()) : false
+    SecHeader(g, "x20 y262 w400", "Startup")
+    startEn := AddCheck(g, 20, 292, InstalledHere() ? (u.HasOwnProp("start") ? u.start : StartupOn()) : false
         , "Start with Windows", 400, (*) => SetStartup(startEn.Value))   ; takes effect at once
     if !InstalledHere() {                                ; a portable copy can't start with Windows
         startEn.Enabled := false
-        Muted(g.AddText("x42 y285 w380", "Install the app to use this."))
+        Muted(g.AddText("x42 y315 w380", "Install the app to use this."))
     }
 
-    SecHeader(g, "x20 y310 w400", "Install")
-    g.AddText("x20 y342 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
-    instBtn := AddBtn(g, "x20 y368 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
+    SecHeader(g, "x20 y370 w400", "Install")
+    g.AddText("x20 y402 w400", InstalledHere() ? "✔  Installed" : (A_IsCompiled ? "Portable copy (not installed)" : "Running as a script"))
+    instBtn := AddBtn(g, "x20 y428 w150", InstalledHere() ? "Uninstall..." : (FileExist(INSTALL_EXE) ? "Update..." : "Install..."))
     instBtn.OnEvent("Click", (*) => (InstalledHere() ? UninstallApp() : InstallFlow()))
     if !A_IsCompiled
         BtnDisable(instBtn)
-    Muted(g.AddText("x182 y374 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
+    Muted(g.AddText("x182 y434 w250", InstalledHere() ? "Also in Windows Settings > Apps." : "Copies to AppData, starts with Windows."))
 
-    SecHeader(g, "x20 y430 w400", "Backup")
-    AddBtn(g, "x20 y460 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
+    SecHeader(g, "x20 y520 w400", "Backup")
+    AddBtn(g, "x20 y550 w120", "Export...").OnEvent("Click", (*) => ExportSettings(g))
     AddBtn(g, "x+8 w120", "Import...").OnEvent("Click", (*) => ImportSettings(g))
-    Muted(g.AddText("x272 y466 w170", "All your settings."))
+    Muted(g.AddText("x272 y556 w170", "All your settings."))
 
     ; The right column (Updates ... Help) keeps its size and stays at the right edge when the
     ; window is made wider (all its controls are anchored "x" below).
@@ -1681,26 +2146,26 @@ ShowSettings(*) {
     AddBtn(g, "x+8 w116", "Release notes").OnEvent("Click", (*) => ShowNotes(g))
     AddBtn(g, "x+8 w116", "GitHub repo").OnEvent("Click", (*) => Run(REPO_URL))
 
-    SecHeader(g, "x460 y220 w370", "Notifications")
-    trayNote := AddCheck(g, 460, 250, IniRead(INI, "General", "HideTrayNotice", 0) != 1
+    SecHeader(g, "x460 y250 w370", "Notifications")
+    trayNote := AddCheck(g, 460, 280, IniRead(INI, "General", "HideTrayNotice", 0) != 1
         , "Tell me when the app keeps running in the tray", 360
         , (*) => IniWrite(trayNote.Value ? 0 : 1, INI, "General", "HideTrayNotice"))   ; takes effect at once
 
-    SecHeader(g, "x460 y310 w370", "Settings file")
-    Muted(g.AddText("x460 y342 w370 h34", INI))
-    AddBtn(g, "x460 y380 w140", "Open folder").OnEvent("Click", (*) => Run('"' DATA_DIR '"'))
+    SecHeader(g, "x460 y370 w370", "Settings file")
+    Muted(g.AddText("x460 y402 w370 h34", INI))
+    AddBtn(g, "x460 y440 w140", "Open folder").OnEvent("Click", (*) => Run('"' DATA_DIR '"'))
 
-    SecHeader(g, "x460 y430 w370", "Help")
-    AddBtn(g, "x460 y460 w170", "Report a problem...").OnEvent("Click", (*) => ReportProblem(DropExclude))
-    Muted(g.AddText("x642 y466 w190", "Fixes it or tells us."))
+    SecHeader(g, "x460 y520 w370", "Help")
+    AddBtn(g, "x460 y550 w170", "Report a problem...").OnEvent("Click", (*) => ReportProblem(DropExclude))
+    Muted(g.AddText("x642 y556 w190", "Fixes it or tells us."))
     for rcol in PanelSince(g, rightMk)
         Anchor(rcol, "x")
     EggAdd(g)                                            ; (a surprise in the gap when the window is wide)
     EndPage(5)
 
     ; ---- Bottom buttons (all pages) ---------------------------------------------
-    sep2 := Anchor(g.AddText("x10 y550 w830 h1"), "wy"), sep2.role := "line"
-    applyBtn := Anchor(AddBtn(g, "x636 y562 w100", "Apply", true), "xy")
+    sep2 := Anchor(g.AddText("x10 y664 w830 h1"), "wy"), sep2.role := "line"
+    applyBtn := Anchor(AddBtn(g, "x636 y676 w100", "Apply", true), "xy")
     applyBtn.OnEvent("Click", ApplyClick)
     closeBtn := Anchor(AddBtn(g, "x+8 w100", "Close"), "xy")
     closeBtn.danger := true                        ; red, both as Close and as Cancel
@@ -1714,9 +2179,12 @@ ShowSettings(*) {
         startEn.lbl.SetFont("c" ThemeColors().muted)          ; greyed out
     Panels()
     ShowPage(ro ? ro.page : 1)
-    ShowTitled(g, ro ? "x" ro.x " y" ro.y : "", ro ? ro.w : 850, ro ? ro.h : 600 + TB_H)
+    ; 850 x SET_H (smaller only on a screen too short for it: then the bottom of a page may be cut).
+    MonitorGetWorkArea(MonitorGetPrimary(), , &wt, , &wb)
     sc := A_ScreenDPI / 96
-    g.Opt("+MinSize" Round(850 * sc) "x" Round((600 + TB_H) * sc))
+    fitH := Min(SET_H, Floor((wb - wt) / sc))
+    ShowTitled(g, ro ? "x" ro.x " y" ro.y : "", ro ? ro.w : 850, ro ? ro.h : fitH)
+    g.Opt("+MinSize" Round(850 * sc) "x" Round(fitH * sc))
     g.OnEvent("Size", GuiSize)
     g.GetClientPos(, , &cw, &ch)
     GuiSize(g, 0, cw, ch)
@@ -1736,7 +2204,7 @@ ShowSettings(*) {
         if minMax = -1
             return
         k := A_ScreenDPI / 96
-        dw := Round(w / k) - 850, dh := Round(h / k) - 600 - TB_H     ; (TB_H: our title bar)
+        dw := Round(w / k) - 850, dh := Round(h / k) - SET_H         ; (laid out for 850 x SET_H, title bar included)
         SendMessage(0x0B, 0, 0, gg)                     ; WM_SETREDRAW off: move everything, then paint once (no flashing)
         for hw, a in ANCH {
             if !DllCall("IsWindow", "ptr", hw)
@@ -1747,7 +2215,7 @@ ShowSettings(*) {
                 , "int", Round((a.h + (InStr(a.f, "h") ? dh : 0)) * k)
                 , "uint", 0x14)                         ; NOZORDER | NOACTIVATE
         }
-        PlaceGuide(guideWin, 10, 48 + TB_H, 830 + dw, 498 + dh)
+        PlaceGuide(guideWin, 10, 48 + TB_H, 830 + dw, 612 + dh)
         EggCheck()
         ScrollPlace(guideSb)
         if TITLED.Has(gg.Hwnd)                          ; maximise / restore picture
@@ -2073,6 +2541,8 @@ ShowSettings(*) {
         c.start := startEn.Value
         c.mic.enabled := micEn.Value
         c.mic.keys := KeyBoxValue(micKb)
+        c.mic.mode := micMode.sel = 2 ? "call" : "all"
+        c.mic.deafKeys := KeyBoxValue(deafKb)
         c.win.enabled := winEn.Value
         c.win.toggle := START_MODS()[Max(1, winTog.sel)][1]
         c.win.once := START_MODS()[Max(1, winOnce.sel)][1]
@@ -2126,7 +2596,7 @@ ShowSettings(*) {
 ; Everything Apply saves, as one string (theme and Start with Windows apply at once, so they
 ; are left out). Two equal strings = nothing changed.
 ConfigSig(c) {
-    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once "|" c.mic.enabled "|" c.mic.keys
+    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once "|" c.mic.enabled "|" c.mic.keys "|" c.mic.mode "|" c.mic.deafKeys
     for k in ["wheelUp", "wheelDown", "mButton", "xButton2", "xButton1"]
         s .= "|" c.caps.%k%
     for x in c.snippets
@@ -2170,7 +2640,9 @@ ShortcutGuide(g) {
         Tip(c, "🔓", StartModName(cfg.win.once) " + Win", "Start key once, while off")
     }
     if cfg.mic.enabled && MicUsable(cfg.mic.keys)
-        Tip(c, Chr(0xE720), PrettyKeys(cfg.mic.keys), "Microphone on / off", MicIconFont())
+        Tip(c, Chr(0xE720), PrettyKeys(cfg.mic.keys), cfg.mic.mode = "call" ? "Microphone on / off (the call's)" : "Microphone on / off", MicIconFont())
+    if cfg.mic.enabled && DeafUsable()
+        Tip(c, Chr(0xE7F6), PrettyKeys(cfg.mic.deafKeys), "Deafen the call", MicIconFont())
     Tip(c, "⚙️", "Ctrl + Alt + H", "Open settings")
 
     c := col[2]
@@ -3168,7 +3640,7 @@ EGG_MIN_W() => 220                                       ; how wide the gap must
 ; The portal's picture, in the gap between the General page's columns (no width until the
 ; window is wider than at the start).
 EggAdd(g) {
-    c := g.AddText("x430 y58 w20 h480 +0xD", "")
+    c := g.AddText("x430 y58 w20 h594 +0xD", "")
     EGG.hwnd := c.Hwnd, EGG.ctrl := c, EGG.p := 0, EGG.last := 0, EGG.cols := []
     EggClear(true)
     return Anchor(c, "whg")
@@ -4279,10 +4751,10 @@ BtnHoverTick() {
         try BtnRender(BTN[h], true)
 }
 
-; The mouse with its side buttons, drawn for the Keyboard & mouse page. The whole picture
+; The mouse with its side buttons, drawn for the Hotkeys page. The whole picture
 ; (labels + mouse) is centred in its 300-wide box.
 MouseArt(win, x, y) {
-    pic := win.AddText("x" x " y" y " w300 h200 +0xD", "")
+    pic := win.AddText("x" x " y" y " w300 h162 +0xD", "")
     pic.GetPos(, , &pw, &ph)
     pic.px := pw, pic.py := ph
     pic.drawFn := MouseArtDraw
@@ -4309,7 +4781,7 @@ MouseArtDraw(pic, hot := false) {
     Gp_Line(cv, mx - 20, 129, mx - 9, 129, ac, 1.5)
     Gp_Text(cv, "Forward  ›  Redo", mx - 142, 85, 120, 24, fg, 12, true, 2)
     Gp_Text(cv, "Back  ›  Undo", mx - 142, 117, 120, 24, fg, 12, true, 2)
-    Gp_Text(cv, "Both together  ›  Enter", 0, 174, 300, 22, mu, 12, false, 1)
+    Gp_Text(cv, "Both together  ›  Enter", mx - 172, 143, 150, 20, mu, 12, false, 2)
     SetBitmap(pic, Gp_Done(cv))
 }
 

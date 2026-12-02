@@ -136,6 +136,8 @@ global REOPEN := 0           ; page / position / size to restore after that
 global BASE_SIG := ""        ; settings window: the saved settings, to tell when something changed
 global GUIDE := {hwnd: 0, pos: 0, total: 0, page: 0}     ; settings window: scrollable Shortcuts page
 global WIN_OFF := false        ; Start key (left Win) switched off (StartKeyToggle); on again at every start
+global CHORDS := []            ; shortcuts in any order (ChordAdd): {keys, fn, hks: [[condition, hotkey], ...]}
+global CHORD_KEY := ""         ; the key that last fired one of them, until it is let go (no repeats)
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
 ; Remote desktop / VM windows: a scroll message sent to them never reaches the remote PC
 ; (they only forward real input), so Shift + wheel is passed through untouched. Run the
@@ -160,6 +162,7 @@ if A_IsCompiled && !InstalledHere() && !RELOADED && !STARTUP_MODE
     OfferInstall()
 ApplyAppMode()
 
+SetupChords()
 SetupCapsLock()
 SetupStartKey()
 SetupMic()
@@ -258,7 +261,6 @@ ReapplySettings(old) {
     for s in old.snippets
         try Hotstring(":*TC1:" s.trigger, , "Off")
     if old.caps.shiftToggle {
-        try Hotkey("+CapsLock", "Off")
         SetCapsLockState "Off"                   ; also lifts AlwaysOff
     }
     if old.caps.enabled
@@ -268,12 +270,152 @@ ReapplySettings(old) {
         try Hotkey(StartKeyHotkey(old.win.toggle), "Off")
         try Hotkey(StartKeyHotkey(old.win.once), "Off")
     }
-    if old.mic.enabled && (hk := MicHotkey(old.mic.keys))
-        try Hotkey(hk, "Off")
+    SetupChords()                                ; (also switches off the old shortcuts)
     SetupCapsLock()
     SetupStartKey()
     SetupMic()
     RegisterHotstrings()
+}
+
+; =============================================================================
+;  Shortcuts in any order
+; =============================================================================
+; A shortcut is a set of keys: Ctrl + Caps Lock is Ctrl and CapsLock. It fires when the last of
+; them goes down while the others are held, whatever the order. Each key of the set gets a
+; hotkey that is only on while all the other keys of the set are held. A normal key that
+; completes the set is swallowed (Space doesn't type, Caps Lock doesn't switch); Ctrl, Shift,
+; Alt and Win go through as usual. A key pressed first still does its own thing (a letter types).
+SETTINGS_KEYS() => ["Ctrl", "Alt", "h"]
+
+; Everything that can change with the settings is registered again on Apply.
+SetupChords() {
+    ChordsOff()
+    ChordAdd(SETTINGS_KEYS(), (*) => ShowSettings(), "h")    ; Ctrl + Alt + H itself: the hotkey at the top
+}
+
+; "^{CapsLock}" -> ["Ctrl", "CapsLock"], "{CapsLock}{Space}" -> ["CapsLock", "Space"]. [] when it
+; can't be a shortcut: only modifiers, more than two other keys, or a key twice.
+ChordKeys(keys) {
+    out := [], pos := 1, n := 0
+    while pos <= StrLen(keys) {
+        if !RegExMatch(keys, "([\^+!#]*)\{([^{}]+)\}", &m, pos) || m.Pos != pos
+            return []
+        for c, name in Map("^", "Ctrl", "+", "Shift", "!", "Alt", "#", "Win")
+            if InStr(m[1], c) && !ChordHas(out, name)
+                out.Push(name)
+        if ChordHas(out, m[2])
+            return []
+        out.Push(m[2]), n += 1
+        pos += m.Len
+    }
+    return n && n <= 2 ? out : []
+}
+
+ChordHas(list, key) {
+    for k in list
+        if k = key
+            return true
+    return false
+}
+
+ChordSame(a, b) {
+    if a.Length != b.Length
+        return false
+    for k in a
+        if !ChordHas(b, k)
+            return false
+    return true
+}
+
+ChordAdd(keys, fn, skip := "") {
+    ch := {keys: keys, fn: fn, hks: []}
+    for k in keys {
+        if k = skip
+            continue
+        cond := ChordOthersDown.Bind(ch, k)
+        HotIf(cond)
+        for hk in ChordHotkeys(k)
+            try {
+                Hotkey(hk, ChordHit.Bind(ch, k), "On")
+                ch.hks.Push([cond, hk])
+            }
+    }
+    HotIf()
+    CHORDS.Push(ch)
+}
+
+ChordsOff() {
+    for ch in CHORDS
+        for h in ch.hks {
+            HotIf(h[1])
+            try Hotkey(h[2], "Off")
+        }
+    HotIf()
+    CHORDS.Length := 0
+}
+
+; Left Win belongs to the Start key option while that is on: its own hotkeys ask ChordWin.
+ChordHotkeys(k) => k = "Ctrl" ? ["~*LCtrl", "~*RCtrl"] : k = "Shift" ? ["~*LShift", "~*RShift"]
+                 : k = "Alt" ? ["~*LAlt", "~*RAlt"] : k = "Win" ? (cfg.win.enabled ? ["~*RWin"] : ["~*LWin", "~*RWin"])
+                 : ["*" k]
+
+ChordIsDown(k) => k = "Win" ? GetKeyState("LWin", "P") || GetKeyState("RWin", "P") : GetKeyState(k, "P")
+
+ChordOthersDown(ch, key, *) {
+    for k in ch.keys
+        if k != key && !ChordIsDown(k)
+            return false
+    return true
+}
+
+ChordHit(ch, key, *) {
+    global CHORD_KEY
+    if CHORD_KEY = key                          ; still held since it fired (auto-repeat)
+        return
+    CHORD_KEY := key
+    SetTimer(ChordUp, 30)
+    if ChordHas(ch.keys, "Alt") || ChordHas(ch.keys, "Win")
+        Send("{Blind}{vkE8}")                   ; letting go of Alt / Win won't open a menu or Start
+    if key != "CapsLock" && ChordHas(ch.keys, "CapsLock") && !cfg.caps.shiftToggle
+        CapsUndo()
+    ch.fn.Call()
+}
+
+ChordUp() {
+    global CHORD_KEY
+    if CHORD_KEY != "" && ChordIsDown(CHORD_KEY)
+        return
+    CHORD_KEY := ""
+    SetTimer(, 0)
+}
+
+; Left Win pressed last while the Start key option is on (called by its hotkeys). True if it
+; completed a shortcut.
+ChordWin() {
+    for ch in CHORDS
+        if ChordHas(ch.keys, "Win") && ChordOthersDown(ch, "Win") {
+            ChordHit(ch, "Win")
+            return true
+        }
+    return false
+}
+
+; Caps Lock was pressed first, so it switched on / off: put it back. As a prefix key (Media
+; Control or Start key with Caps Lock) it switches when let go instead, so wait for that.
+CapsUndo() {
+    if (cfg.caps.enabled && cfg.caps.trigger = "CapsLock")
+    || (cfg.win.enabled && (cfg.win.toggle = "CapsLock" || cfg.win.once = "CapsLock")) {
+        was := GetKeyState("CapsLock", "T")
+        SetTimer(Restore, 30)
+    } else
+        SetCapsLockState(GetKeyState("CapsLock", "T") ? "Off" : "On")
+
+    Restore() {
+        if GetKeyState("CapsLock", "P")
+            return
+        SetTimer(, 0)
+        SetTimer(() => SetCapsLockState(was ? "On" : "Off"), -60)
+    }
 }
 
 ; =============================================================================
@@ -284,20 +426,13 @@ ReapplySettings(old) {
 ; all on, else all off. Uses Windows' own mute (Core Audio, IAudioEndpointVolume), the same
 ; switch as in Sound settings.
 SetupMic() {
-    if cfg.mic.enabled && (hk := MicHotkey(cfg.mic.keys))
-        try Hotkey(hk, MicToggle, "On")
+    if cfg.mic.enabled && MicUsable(cfg.mic.keys)
+        ChordAdd(ChordKeys(cfg.mic.keys), MicToggle)
 }
 
-; A recorded shortcut as a hotkey: one key with modifiers ("^{CapsLock}" -> "^CapsLock"), or
-; two keys held one after the other ("{CapsLock}{Space}" -> "CapsLock & Space"). "" for
-; anything else (a longer sequence can't be a hotkey) and for the settings shortcut.
-MicHotkey(keys) {
-    if RegExMatch(keys, "^([\^!+#]*)\{([^{}]+)\}$", &m)
-        return m[1] m[2] = "^!h" ? "" : m[1] m[2]
-    if RegExMatch(keys, "^\{([^{}]+)\}\{([^{}]+)\}$", &m) && m[1] != m[2]
-        return m[1] " & " m[2]
-    return ""
-}
+; A recorded shortcut that can be used: one or two keys with any of Ctrl / Shift / Alt / Win,
+; pressed in any order (see ChordKeys), and not Ctrl + Alt + H (settings).
+MicUsable(keys) => (k := ChordKeys(keys)).Length && !ChordSame(k, SETTINGS_KEYS())
 
 MicToggle(*) {
     try {
@@ -454,6 +589,8 @@ StartModIsPrior(mod) {
 ; is pressed while Win is held, vkE8 (a key that does nothing) keeps the Start menu shut; let go
 ; with that key as the last one pressed: off. Anything else (Win + Shift + S...) is left alone.
 StartKeyWatch() {
+    if ChordWin()
+        return
     mask := false
     while GetKeyState("LWin", "P") {
         if !mask && GetKeyState(cfg.win.toggle, "P")
@@ -468,6 +605,8 @@ StartKeyWatch() {
 ; in either order. Win first: the "once" key pressed while Win is held lets Win through from
 ; then on; let go with the on / off key as the last one pressed: on again.
 StartKeyBlocked() {
+    if ChordWin()
+        return
     if GetKeyState(cfg.win.toggle, "P")             ; (Shift / Ctrl / Alt: either side; CapsLock)
         return StartKeyToggle()
     if GetKeyState(cfg.win.once, "P")
@@ -501,7 +640,7 @@ StartKeyOnce(*) {
 SetupCapsLock() {
     if cfg.caps.shiftToggle {
         SetCapsLockState "AlwaysOff"
-        Hotkey("+CapsLock", (*) => SetCapsLockState(GetKeyState("CapsLock", "T") ? "AlwaysOff" : "AlwaysOn"), "On")
+        ChordAdd(["Shift", "CapsLock"], (*) => SetCapsLockState(GetKeyState("CapsLock", "T") ? "AlwaysOff" : "AlwaysOn"))
     }
     if !cfg.caps.enabled
         return
@@ -1377,7 +1516,7 @@ ShowSettings(*) {
 
     ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
     ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
-    ; a longer sequence can't be a shortcut, so it is not used.
+    ; any order works (see ChordKeys); three or more keys besides the modifiers are not used.
     mk := PanelMark(g)
     SecHeader(g, "x20 y224 w110", "Microphone")
     micEn := AddCheck(g, 135, 225, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
@@ -1996,7 +2135,7 @@ ShortcutGuide(g) {
         Tip(c, "🔒", StartModName(cfg.win.toggle) " + Win", "Start key off / on")
         Tip(c, "🔓", StartModName(cfg.win.once) " + Win", "Start key once, while off")
     }
-    if cfg.mic.enabled && MicHotkey(cfg.mic.keys)
+    if cfg.mic.enabled && MicUsable(cfg.mic.keys)
         Tip(c, Chr(0xE720), PrettyKeys(cfg.mic.keys), "Microphone on / off", MicIconFont())
     Tip(c, "⚙️", "Ctrl + Alt + H", "Open settings")
 
@@ -5046,45 +5185,76 @@ KeyBoxSetter(b, keys) => (*) => SetKeyBox(b, keys)
 ; first key cancels. Held keys are counted once (auto-repeat is ignored).
 RecordKeys(b, *) {
     hw := b.Hwnd                                ; (b can't be read once its window is closed)
-    st := {seq: "", count: 0, down: Map()}
+    st := {groups: [], down: Map()}
     ; The app's own shortcuts are paused meanwhile, else Ctrl + Caps Lock, Shift + Caps Lock...
-    ; would be caught by them and never reach the recorder.
+    ; would be caught by them and never reach the recorder. Caps Lock's "always off" (the
+    ; Shift + Caps Lock option) is lifted too: it swallows Caps Lock before the recorder sees it.
     wasSuspended := A_IsSuspended
     Suspend(true)
+    capsOn := GetKeyState("CapsLock", "T")
+    if cfg.caps.shiftToggle
+        SetCapsLockState(capsOn ? "On" : "Off")
     b.Text := "Press keys..."
     ih := InputHook("L0 T8")
     ih.KeyOpt("{All}", "NS")
-    ih.KeyOpt("{LCtrl}{RCtrl}{LShift}{RShift}{LAlt}{RAlt}{LWin}{RWin}", "-N-S")
+    ; Ctrl, Shift, Alt and Win work as usual (not swallowed), but are noted, so that a
+    ; modifier pressed after the key still counts: Caps Lock then Ctrl = Ctrl + Caps Lock.
+    ih.KeyOpt("{LCtrl}{RCtrl}{LShift}{RShift}{LAlt}{RAlt}{LWin}{RWin}", "N-S")
     ih.OnKeyDown := KeyDown
     ih.OnKeyUp := (hook, vk, sc) => (st.down.Has(vk) && st.down.Delete(vk))
     ih.Start()
     ih.Wait()
+    if cfg.caps.shiftToggle
+        SetCapsLockState(capsOn ? "AlwaysOn" : "AlwaysOff")
     Suspend(wasSuspended)
     if !DllCall("IsWindow", "ptr", hw)          ; the settings window was closed meanwhile
         return
-    if st.count
-        SetKeyBox(b, st.seq)
+    if st.groups.Length
+        SetKeyBox(b, Seq())
     else
         b.Text := PrettyKeys(KeyBoxValue(b))
 
+    Seq() {
+        out := ""
+        for gr in st.groups
+            out .= gr.mods "{" gr.key "}"
+        return out
+    }
+
     KeyDown(hook, vk, sc) {
+        static MODVK := Map(0xA2, "^", 0xA3, "^", 0x11, "^", 0xA0, "+", 0xA1, "+", 0x10, "+"
+                          , 0xA4, "!", 0xA5, "!", 0x12, "!", 0x5B, "#", 0x5C, "#")
         if !DllCall("IsWindow", "ptr", hw) {
             hook.Stop()
             return
         }
-        if st.down.Has(vk)
+        if st.down.Has(vk)                      ; held down (auto-repeat)
             return
         st.down[vk] := true
+        if MODVK.Has(vk) {                      ; a modifier after the key, while it is still held
+            if st.groups.Length && st.down.Has(st.groups[-1].vk) {
+                gr := st.groups[-1], m := MODVK[vk]
+                if !InStr(gr.mods, m) {
+                    mods := ""
+                    for c in ["^", "+", "!", "#"]
+                        if InStr(gr.mods m, c)
+                            mods .= c
+                    gr.mods := mods
+                    b.Text := PrettyKeys(Seq()) " ..."
+                    hook.Timeout := 1
+                }
+            }
+            return
+        }
         name := GetKeyName(Format("vk{:x}sc{:x}", vk, sc))
         mods := (GetKeyState("Ctrl") ? "^" : "") (GetKeyState("Shift") ? "+" : "")
               . (GetKeyState("Alt") ? "!" : "") (GetKeyState("LWin") || GetKeyState("RWin") ? "#" : "")
-        if name = "Escape" && mods = "" && !st.count {
+        if name = "Escape" && mods = "" && !st.groups.Length {
             hook.Stop()
             return
         }
-        st.seq .= mods "{" (StrLen(name) = 1 ? StrLower(name) : name) "}"
-        st.count += 1
-        b.Text := PrettyKeys(st.seq) " ..."
+        st.groups.Push({mods: mods, key: StrLen(name) = 1 ? StrLower(name) : name, vk: vk})
+        b.Text := PrettyKeys(Seq()) " ..."
         hook.Timeout := 1                       ; restart: stop 1 s after the last key
     }
 }

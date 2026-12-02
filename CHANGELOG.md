@@ -8,9 +8,10 @@
 **Changed**
 - The "Mouse & keys" settings page is now called "Keyboard & mouse".
 - Side scroll (Ctrl + Shift + wheel) moved to the Fast scroll page.
+- Keyboard shortcuts work in any order: Caps Lock + Ctrl is the same as Ctrl + Caps Lock, and so on for the microphone, Shift + Caps Lock and Ctrl + Alt + H. (The Start key ones already did.)
 
 **Fixed**
-- Recording a shortcut now picks up combos with Ctrl, Shift and Caps Lock (the app's own shortcuts caught them first).
+- Recording a shortcut now picks up Ctrl, Shift and Caps Lock, in any order (the app's own shortcuts, and the Shift + Caps Lock option, caught them first).
 - Closing the settings window while a shortcut was being recorded showed an error ("The control is destroyed").
 
 ## 2.2.2

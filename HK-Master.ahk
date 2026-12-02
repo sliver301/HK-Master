@@ -5,14 +5,17 @@
 ;  The compiled exe, run from anywhere else, offers to install itself into %APPDATA%\HK Master.
 ; =============================================================================
 #Requires AutoHotkey v2.0
-; Icons for the compiled exe: the app icon, plus both tray icons embedded as resources 300/301.
+; Icons for the compiled exe: the app icon, plus the tray icons embedded as resources 300/301
+; (302/303: with a red microphone instead of the gear, while the microphone is off).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.2
+;@Ahk2Exe-SetVersion 2.2.3
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
 ;@Ahk2Exe-AddResource icons\tray-black.ico, 301
+;@Ahk2Exe-AddResource icons\tray-white-mic.ico, 302
+;@Ahk2Exe-AddResource icons\tray-black-mic.ico, 303
 ; The release notes, shown in the app (Settings > General > Release notes).
 ;@Ahk2Exe-AddResource CHANGELOG.md, CHANGELOG
 #SingleInstance Force
@@ -31,7 +34,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.2"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.3"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -136,6 +139,9 @@ global REOPEN := 0           ; page / position / size to restore after that
 global BASE_SIG := ""        ; settings window: the saved settings, to tell when something changed
 global GUIDE := {hwnd: 0, pos: 0, total: 0, page: 0}     ; settings window: scrollable Shortcuts page
 global WIN_OFF := false        ; Start key (left Win) switched off (StartKeyToggle); on again at every start
+global MIC_MUTED := false      ; the microphone is off (Windows' mute): the tray icon shows a red microphone
+global CHORDS := []            ; shortcuts in any order (ChordAdd): {keys, fn, hks: [[condition, hotkey], ...]}
+global CHORD_KEY := ""         ; the key that last fired one of them, until it is let go (no repeats)
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
 ; Remote desktop / VM windows: a scroll message sent to them never reaches the remote PC
 ; (they only forward real input), so Shift + wheel is passed through untouched. Run the
@@ -160,8 +166,10 @@ if A_IsCompiled && !InstalledHere() && !RELOADED && !STARTUP_MODE
     OfferInstall()
 ApplyAppMode()
 
+SetupChords()
 SetupCapsLock()
 SetupStartKey()
+SetupMic()
 SetupTray()
 OnMessage(0x20A, SliderWheel)          ; WM_MOUSEWHEEL
 RegisterHotstrings()
@@ -257,7 +265,6 @@ ReapplySettings(old) {
     for s in old.snippets
         try Hotstring(":*TC1:" s.trigger, , "Off")
     if old.caps.shiftToggle {
-        try Hotkey("+CapsLock", "Off")
         SetCapsLockState "Off"                   ; also lifts AlwaysOff
     }
     if old.caps.enabled
@@ -267,15 +274,295 @@ ReapplySettings(old) {
         try Hotkey(StartKeyHotkey(old.win.toggle), "Off")
         try Hotkey(StartKeyHotkey(old.win.once), "Off")
     }
+    SetupChords()                                ; (also switches off the old shortcuts)
     SetupCapsLock()
     SetupStartKey()
+    SetupMic()
     RegisterHotstrings()
+}
+
+; =============================================================================
+;  Shortcuts in any order
+; =============================================================================
+; A shortcut is a set of keys: Ctrl + Caps Lock is Ctrl and CapsLock. It fires when the last of
+; them goes down while the others are held, whatever the order. Each key of the set gets a
+; hotkey that is only on while all the other keys of the set are held. A normal key that
+; completes the set is swallowed (Space doesn't type, Caps Lock doesn't switch); Ctrl, Shift,
+; Alt and Win go through as usual. A key pressed first still does its own thing (a letter types).
+SETTINGS_KEYS() => ["Ctrl", "Alt", "h"]
+
+; Everything that can change with the settings is registered again on Apply.
+SetupChords() {
+    ChordsOff()
+    ChordAdd(SETTINGS_KEYS(), (*) => ShowSettings(), "h")    ; Ctrl + Alt + H itself: the hotkey at the top
+}
+
+; "^{CapsLock}" -> ["Ctrl", "CapsLock"], "{CapsLock}{Space}" -> ["CapsLock", "Space"]. [] when it
+; can't be a shortcut: only modifiers, more than two other keys, or a key twice.
+ChordKeys(keys) {
+    out := [], pos := 1, n := 0
+    while pos <= StrLen(keys) {
+        if !RegExMatch(keys, "([\^+!#]*)\{([^{}]+)\}", &m, pos) || m.Pos != pos
+            return []
+        for c, name in Map("^", "Ctrl", "+", "Shift", "!", "Alt", "#", "Win")
+            if InStr(m[1], c) && !ChordHas(out, name)
+                out.Push(name)
+        if ChordHas(out, m[2])
+            return []
+        out.Push(m[2]), n += 1
+        pos += m.Len
+    }
+    return n && n <= 2 ? out : []
+}
+
+ChordHas(list, key) {
+    for k in list
+        if k = key
+            return true
+    return false
+}
+
+ChordSame(a, b) {
+    if a.Length != b.Length
+        return false
+    for k in a
+        if !ChordHas(b, k)
+            return false
+    return true
+}
+
+ChordAdd(keys, fn, skip := "") {
+    ch := {keys: keys, fn: fn, hks: []}
+    for k in keys {
+        if k = skip
+            continue
+        cond := ChordOthersDown.Bind(ch, k)
+        HotIf(cond)
+        for hk in ChordHotkeys(k)
+            try {
+                Hotkey(hk, ChordHit.Bind(ch, k), "On")
+                ch.hks.Push([cond, hk])
+            }
+    }
+    HotIf()
+    CHORDS.Push(ch)
+}
+
+ChordsOff() {
+    for ch in CHORDS
+        for h in ch.hks {
+            HotIf(h[1])
+            try Hotkey(h[2], "Off")
+        }
+    HotIf()
+    CHORDS.Length := 0
+}
+
+; Left Win belongs to the Start key option while that is on: its own hotkeys ask ChordWin.
+ChordHotkeys(k) => k = "Ctrl" ? ["~*LCtrl", "~*RCtrl"] : k = "Shift" ? ["~*LShift", "~*RShift"]
+                 : k = "Alt" ? ["~*LAlt", "~*RAlt"] : k = "Win" ? (cfg.win.enabled ? ["~*RWin"] : ["~*LWin", "~*RWin"])
+                 : ["*" k]
+
+ChordIsDown(k) => k = "Win" ? GetKeyState("LWin", "P") || GetKeyState("RWin", "P") : GetKeyState(k, "P")
+
+ChordOthersDown(ch, key, *) {
+    for k in ch.keys
+        if k != key && !ChordIsDown(k)
+            return false
+    return true
+}
+
+ChordHit(ch, key, *) {
+    global CHORD_KEY
+    if CHORD_KEY = key                          ; still held since it fired (auto-repeat)
+        return
+    CHORD_KEY := key
+    SetTimer(ChordUp, 30)
+    if ChordHas(ch.keys, "Alt") || ChordHas(ch.keys, "Win")
+        Send("{Blind}{vkE8}")                   ; letting go of Alt / Win won't open a menu or Start
+    if key != "CapsLock" && ChordHas(ch.keys, "CapsLock") && !cfg.caps.shiftToggle
+        CapsUndo()
+    ch.fn.Call()
+}
+
+ChordUp() {
+    global CHORD_KEY
+    if CHORD_KEY != "" && ChordIsDown(CHORD_KEY)
+        return
+    CHORD_KEY := ""
+    SetTimer(, 0)
+}
+
+; Left Win pressed last while the Start key option is on (called by its hotkeys). True if it
+; completed a shortcut.
+ChordWin() {
+    for ch in CHORDS
+        if ChordHas(ch.keys, "Win") && ChordOthersDown(ch, "Win") {
+            ChordHit(ch, "Win")
+            return true
+        }
+    return false
+}
+
+; Caps Lock was pressed first, so it switched on / off: put it back. As a prefix key (Media
+; Control or Start key with Caps Lock) it switches when let go instead, so wait for that.
+CapsUndo() {
+    if (cfg.caps.enabled && cfg.caps.trigger = "CapsLock")
+    || (cfg.win.enabled && (cfg.win.toggle = "CapsLock" || cfg.win.once = "CapsLock")) {
+        was := GetKeyState("CapsLock", "T")
+        SetTimer(Restore, 30)
+    } else
+        SetCapsLockState(GetKeyState("CapsLock", "T") ? "Off" : "On")
+
+    Restore() {
+        if GetKeyState("CapsLock", "P")
+            return
+        SetTimer(, 0)
+        SetTimer(() => SetCapsLockState(was ? "On" : "Off"), -60)
+    }
+}
+
+; =============================================================================
+;  Microphone on / off
+; =============================================================================
+; One shortcut (default Ctrl + Caps Lock) mutes every microphone in Windows at once, whatever
+; app is using it, and unmutes them again. The default microphone decides which way: muted ->
+; all on, else all off. Uses Windows' own mute (Core Audio, IAudioEndpointVolume), the same
+; switch as in Sound settings.
+SetupMic() {
+    if cfg.mic.enabled && MicUsable(cfg.mic.keys)
+        ChordAdd(ChordKeys(cfg.mic.keys), MicToggle)
+    ; The tray icon follows the mute, also when it is changed elsewhere (Sound settings...).
+    SetTimer(MicWatch, cfg.mic.enabled ? 2000 : 0)
+    MicWatch()
+}
+
+MicWatch() {
+    global MIC_MUTED
+    now := cfg.mic.enabled && MicMuted()
+    if now != MIC_MUTED {
+        MIC_MUTED := now
+        UpdateTrayIcon()
+    }
+}
+
+; The default microphone is muted (Windows' own mute). False when there is none.
+MicMuted() {
+    try {
+        iid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+        de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        dev := 0
+        ComCall(4, de, "int", 1, "int", 0, "ptr*", &dev)        ; GetDefaultAudioEndpoint(eCapture, eConsole)
+        muted := 0
+        ComCall(15, MicVolume(dev, iid), "int*", &muted)          ; GetMute
+        return muted != 0
+    }
+    return false
+}
+
+; A recorded shortcut that can be used: one or two keys with any of Ctrl / Shift / Alt / Win,
+; pressed in any order (see ChordKeys), and not Ctrl + Alt + H (settings).
+MicUsable(keys) => (k := ChordKeys(keys)).Length && !ChordSame(k, SETTINGS_KEYS())
+
+MicToggle(*) {
+    try {
+        vols := MicVolumes()
+        if !vols.Length {
+            MicOsd(true, "No microphone found")
+            return
+        }
+        muted := 0
+        ComCall(15, vols[1], "int*", &muted)                     ; GetMute (the default microphone)
+        for v in vols
+            ComCall(14, v, "int", !muted, "ptr", 0)              ; SetMute
+        MicOsd(!muted, muted ? "Microphone on" : "Microphone off")
+        MicWatch()                                               ; tray icon
+    } catch as e
+        MicOsd(true, "Microphone: " e.Message)
+}
+
+; Windows' own icon font: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10).
+MicIconFont() {
+    static name := ""
+    if name = "" {
+        fam := 0
+        Gp_Start()
+        name := DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", "Segoe Fluent Icons", "ptr", 0, "ptr*", &fam) = 0
+              ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"
+        if fam
+            DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+    }
+    return name
+}
+
+; A small notice near the bottom of the screen, like Windows 11's own: the microphone icon
+; (E720, crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
+; 1.5 s, or replaced by the next one.
+MicOsd(off, text) {
+    static osd := 0
+    try osd.Destroy()
+    ; Solid colours of Windows 11's own flyouts (the glass themes' black would show as black here).
+    dk := IsDarkTheme(), bgc := dk ? "2C2C2C" : "F9F9F9", fgc := dk ? "FFFFFF" : "1B1B1B"
+    k := A_ScreenDPI / 96
+    W := 230, H := 56
+    osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
+    osd.MarginX := 0, osd.MarginY := 0
+    osd.BackColor := bgc
+    pic := osd.AddText("x0 y0 w" W " h" H " +0xD", "")
+    pic.GetPos(, , &pw, &ph)
+    cv := Gp_Canvas(pw, ph, bgc, true)
+    Gp_Rect(cv, 0, 0, W, H, bgc)              ; solid: drawn pictures otherwise sit on the window colour
+    Gp_Text(cv, Chr(0xE720), 14, 0, 40, H, fgc, 22, false, 1, 4, MicIconFont())
+    if off {                                    ; the slash: a gap in the window colour, then the line
+        Gp_Line(cv, 18, 15, 46, 43, bgc, 5)
+        Gp_Line(cv, 18, 15, 46, 43, fgc, 2)
+    }
+    Gp_Text(cv, text, 62, 0, W - 72, H, fgc, 14, false, 0, 4)
+    SetBitmap(pic, Gp_Done(cv))
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 33, "int*", 2, "int", 4)   ; Windows 11: round corners
+    MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
+    osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 48 * k) " w" W " h" H)
+    me := osd
+    SetTimer(() => (osd = me ? (osd.Destroy(), osd := 0) : 0), -1500)
+}
+
+; The volume control (IAudioEndpointVolume) of every working microphone; the default one first.
+MicVolumes() {
+    iid := Buffer(16)
+    DllCall("ole32\CLSIDFromString", "wstr", "{5CDF2C82-841E-4546-9722-0CF74078229A}", "ptr", iid)
+    de := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")   ; IMMDeviceEnumerator
+    vols := []
+    dev := 0
+    try ComCall(4, de, "int", 1, "int", 0, "ptr*", &dev)        ; GetDefaultAudioEndpoint(eCapture, eConsole)
+    if dev
+        vols.Push(MicVolume(dev, iid))
+    col := 0, n := 0
+    ComCall(3, de, "int", 1, "uint", 1, "ptr*", &col)            ; EnumAudioEndpoints(eCapture, ACTIVE)
+    ComCall(3, col, "uint*", &n)                                 ; GetCount
+    Loop n {
+        dev := 0
+        ComCall(4, col, "uint", A_Index - 1, "ptr*", &dev)       ; Item
+        vols.Push(MicVolume(dev, iid))
+    }
+    ObjRelease(col)
+    return vols
+}
+
+; Activates the volume control of a device (and lets go of the device).
+MicVolume(dev, iid) {
+    vol := 0
+    try ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &vol)   ; Activate(CLSCTX_ALL)
+    ObjRelease(dev)
+    if !vol
+        throw Error("could not open the microphone")
+    return ComValue(13, vol)                                     ; (released when no longer used)
 }
 
 ; =============================================================================
 ;  Start key (left Win)
 ; =============================================================================
-; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Mouse & keys):
+; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Keyboard & mouse):
 ;  - on / off (default Shift + Win or Win + Shift): switches the Start key off and on again.
 ;    It starts on.
 ;  - once (default Caps Lock + Win or Win + Caps Lock): while it is off, the Win key works for
@@ -334,6 +621,8 @@ StartModIsPrior(mod) {
 ; is pressed while Win is held, vkE8 (a key that does nothing) keeps the Start menu shut; let go
 ; with that key as the last one pressed: off. Anything else (Win + Shift + S...) is left alone.
 StartKeyWatch() {
+    if ChordWin()
+        return
     mask := false
     while GetKeyState("LWin", "P") {
         if !mask && GetKeyState(cfg.win.toggle, "P")
@@ -348,6 +637,8 @@ StartKeyWatch() {
 ; in either order. Win first: the "once" key pressed while Win is held lets Win through from
 ; then on; let go with the on / off key as the last one pressed: on again.
 StartKeyBlocked() {
+    if ChordWin()
+        return
     if GetKeyState(cfg.win.toggle, "P")             ; (Shift / Ctrl / Alt: either side; CapsLock)
         return StartKeyToggle()
     if GetKeyState(cfg.win.once, "P")
@@ -381,7 +672,7 @@ StartKeyOnce(*) {
 SetupCapsLock() {
     if cfg.caps.shiftToggle {
         SetCapsLockState "AlwaysOff"
-        Hotkey("+CapsLock", (*) => SetCapsLockState(GetKeyState("CapsLock", "T") ? "AlwaysOff" : "AlwaysOn"), "On")
+        ChordAdd(["Shift", "CapsLock"], (*) => SetCapsLockState(GetKeyState("CapsLock", "T") ? "AlwaysOff" : "AlwaysOn"))
     }
     if !cfg.caps.enabled
         return
@@ -932,7 +1223,7 @@ Esc(s) => StrReplace(StrReplace(StrReplace(StrReplace(s, "\", "\\"), "`r`n", "`n
 Unesc(s) => StrReplace(StrReplace(StrReplace(s, "\\", Chr(1)), "\n", "`n"), Chr(1), "\")
 
 LoadConfig() {
-    c := {snippets: [], caps: {}, side: {}, fs: {}, win: {}}
+    c := {snippets: [], caps: {}, side: {}, fs: {}, win: {}, mic: {}}
 
     n := Rd("Snippets", "Count", "")
     if IsInteger(n) {
@@ -956,6 +1247,10 @@ LoadConfig() {
         c.accent := "windows"
     else if !RegExMatch(c.accent, "^[0-9A-F]{6}$")             ; (also the colour names of a 2.2.0 test build)
         c.accent := "0090FF"
+    c.mic.enabled := Rd("Mic", "Enabled", 1) = 1
+    c.mic.keys := Rd("Mic", "Keys", "^{CapsLock}")
+    if c.mic.keys = "^!{m}"                          ; the first test build's default (Ctrl + Alt + M)
+        c.mic.keys := "^{CapsLock}"
     c.win.enabled := Rd("StartKey", "Enabled", 1) = 1
     c.win.toggle := "Shift", c.win.once := "CapsLock"
     for m in START_MODS() {
@@ -1077,6 +1372,8 @@ SaveConfig(c) {
         IniWrite(Esc(s.text), INI, "Snippets", i "_Text")
     }
 
+    IniWrite(c.mic.enabled ? 1 : 0, INI, "Mic", "Enabled")
+    IniWrite(c.mic.keys, INI, "Mic", "Keys")
     IniWrite(c.win.enabled ? 1 : 0, INI, "StartKey", "Enabled")
     IniWrite(c.win.toggle, INI, "StartKey", "Toggle")
     IniWrite(c.win.once, INI, "StartKey", "Once")
@@ -1129,16 +1426,18 @@ SetupTray() {
     OnMessage(0x1A, (*) => (SetTimer(UpdateTrayIcon, -500), SetTimer(ApplyAppMode, -500)))   ; WM_SETTINGCHANGE: Windows theme may have changed
 }
 
-; White icon on a dark taskbar, black icon on a light one.
+; White icon on a dark taskbar, black icon on a light one; a red microphone in place of the
+; gear while the microphone is off.
 UpdateTrayIcon() {
     light := 0
     try light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")
     ; Braces needed: a "try" without them would swallow the "else" (v2's try has its own else).
     if A_IsCompiled {
-        try TraySetIcon(A_ScriptFullPath, light ? -301 : -300)
+        try TraySetIcon(A_ScriptFullPath, -(light ? 301 : 300) - (MIC_MUTED ? 2 : 0), true)   ; (true: kept while suspended)
     } else {
-        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") ".ico")
+        try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
+    A_IconTip := APP_NAME (MIC_MUTED ? " (microphone off)" : "")
 }
 
 TogglePause(name, pos, menu) {
@@ -1183,7 +1482,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Mouse && keys", "Fast scroll", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Keyboard && mouse", "Fast scroll", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -1220,21 +1519,15 @@ ShowSettings(*) {
     ; greyed out and doesn't respond (PanelState). PanelMark / PanelSince collect its controls;
     ; the switch itself stays as it is.
     shiftEn := AddCheck(g, 135, 59, u.caps.shiftToggle, "", 1, () => PanelState(pShift, shiftEn.Value))
-    Muted(g.AddText("x20 y84 w300", "Shift + Caps Lock turns it on / off."))
-    Muted(g.AddText("x20 y104 w300", "Caps Lock alone does nothing."))
+    Muted(g.AddText("x20 y82 w300", "Shift + Caps Lock turns it on / off."))
+    Muted(g.AddText("x20 y100 w300", "Caps Lock alone does nothing."))
     pShift := PanelSince(g, mk)
-
-    mk := PanelMark(g)
-    SecHeader(g, "x20 y134 w110", "Side scroll")              ; (its own switch; saved with fast scroll)
-    fsH := AddCheck(g, 135, 135, u.fs.hscroll, "", 1, () => PanelState(pSideScroll, fsH.Value))
-    Muted(g.AddText("x20 y160 w300", "Ctrl + Shift + wheel scrolls sideways."))
-    pSideScroll := PanelSince(g, mk)
 
     ; Start key (left Win): the key held with Win to switch it off / on, and to use it once
     ; while it is off. The two can't be the same key: picking the other's key swaps them.
     mk := PanelMark(g)
-    SecHeader(g, "x20 y192 w110", "Start key")
-    winEn := AddCheck(g, 135, 193, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
+    SecHeader(g, "x20 y126 w110", "Start key")
+    winEn := AddCheck(g, 135, 127, u.win.enabled, "", 1, () => PanelState(pWin, winEn.Value))
     modNames := []
     for m in START_MODS()
         modNames.Push(m[2])
@@ -1245,15 +1538,25 @@ ShowSettings(*) {
         if m[1] = u.win.once
             winOnceSel := i
     }
-    g.AddText("x20 y224 w110", "Off / on")
-    winTog := DropBtn(g, "x135 y218 w120", modNames, winTogSel)
-    Muted(g.AddText("x263 y224 w60", "+ Win"))
-    g.AddText("x20 y256 w110", "Once, while off")
-    winOnce := DropBtn(g, "x135 y250 w120", modNames, winOnceSel)
-    Muted(g.AddText("x263 y256 w60", "+ Win"))
+    g.AddText("x20 y158 w110", "Off / on")
+    winTog := DropBtn(g, "x135 y152 w120", modNames, winTogSel)
+    Muted(g.AddText("x263 y158 w60", "+ Win"))
+    g.AddText("x20 y190 w110", "Once, while off")
+    winOnce := DropBtn(g, "x135 y184 w120", modNames, winOnceSel)
+    Muted(g.AddText("x263 y190 w60", "+ Win"))
     winTog.onPick := (b, old) => (winOnce.sel = b.sel ? (winOnce.sel := old, winOnce.Text := winOnce.items[old]) : 0)
     winOnce.onPick := (b, old) => (winTog.sel = b.sel ? (winTog.sel := old, winTog.Text := winTog.items[old]) : 0)
     pWin := PanelSince(g, mk)
+
+    ; Microphone: one shortcut mutes / unmutes every microphone (MicToggle). One key with
+    ; Ctrl / Alt / Shift / Win (Ctrl + Caps Lock), or two keys held together (Caps Lock + Space);
+    ; any order works (see ChordKeys); three or more keys besides the modifiers are not used.
+    mk := PanelMark(g)
+    SecHeader(g, "x20 y224 w110", "Microphone")
+    micEn := AddCheck(g, 135, 225, u.mic.enabled, "", 1, () => PanelState(pMic, micEn.Value))
+    g.AddText("x20 y256 w110", "Mute / unmute")
+    micKb := KeyBox(g, "x135 y250 w162", u.mic.keys)            ; (its × ends at 323)
+    pMic := PanelSince(g, mk)
 
     ; Media Control on the right. Its boxes sit at the page's right edge and follow it when the
     ; window is made wider; a thin line joins each label to its box (its menus open below the boxes).
@@ -1326,6 +1629,10 @@ ShowSettings(*) {
     Anchor(Muted(g.AddText("x506 y420 w300", "Revit and CAD canvases are skipped automatically.")), "x")
     RefreshEx()
     pFast := PanelSince(g, mk)
+    ; Side scroll: its own switch on the top line (on even with fast scroll off); stays at the
+    ; right edge when the window is made wider.
+    fsH := AddCheck(g, 460, 58, u.fs.hscroll, "Side scroll  (Ctrl + Shift + wheel)", 340)
+    Anchor(fsH, "x"), Anchor(fsH.lbl, "x")
     EndPage(4)
 
     ; ---- Page 5: general --------------------------------------------------------
@@ -1598,7 +1905,7 @@ ShowSettings(*) {
 
     ; Each section greyed out or not, by its switch.
     Panels() {
-        PanelState(pShift, shiftEn.Value), PanelState(pSideScroll, fsH.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value)
+        PanelState(pShift, shiftEn.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value), PanelState(pMic, micEn.Value)
         PanelState(pSide, sideEn.Value), PanelState(pFast, fsEn.Value)
     }
 
@@ -1759,11 +2066,13 @@ ShowSettings(*) {
 
     ; Everything currently shown in the window, as a settings object (nothing is saved here).
     BuildConfig() {
-        c := {snippets: snips, caps: {}, side: {}, fs: {}, win: {}}
+        c := {snippets: snips, caps: {}, side: {}, fs: {}, win: {}, mic: {}}
         c.theme := cfg.theme
         c.glass := cfg.glass
         c.accent := cfg.accent
         c.start := startEn.Value
+        c.mic.enabled := micEn.Value
+        c.mic.keys := KeyBoxValue(micKb)
         c.win.enabled := winEn.Value
         c.win.toggle := START_MODS()[Max(1, winTog.sel)][1]
         c.win.once := START_MODS()[Max(1, winOnce.sel)][1]
@@ -1817,7 +2126,7 @@ ShowSettings(*) {
 ; Everything Apply saves, as one string (theme and Start with Windows apply at once, so they
 ; are left out). Two equal strings = nothing changed.
 ConfigSig(c) {
-    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once
+    s := c.caps.enabled "|" c.caps.shiftToggle "|" c.caps.trigger "|" c.win.enabled "|" c.win.toggle "|" c.win.once "|" c.mic.enabled "|" c.mic.keys
     for k in ["wheelUp", "wheelDown", "mButton", "xButton2", "xButton1"]
         s .= "|" c.caps.%k%
     for x in c.snippets
@@ -1860,6 +2169,8 @@ ShortcutGuide(g) {
         Tip(c, "🔒", StartModName(cfg.win.toggle) " + Win", "Start key off / on")
         Tip(c, "🔓", StartModName(cfg.win.once) " + Win", "Start key once, while off")
     }
+    if cfg.mic.enabled && MicUsable(cfg.mic.keys)
+        Tip(c, Chr(0xE720), PrettyKeys(cfg.mic.keys), "Microphone on / off", MicIconFont())
     Tip(c, "⚙️", "Ctrl + Alt + H", "Open settings")
 
     c := col[2]
@@ -1899,11 +2210,12 @@ ShortcutGuide(g) {
     ; One row: icon, keys, what it does. Each piece is placed so the middle of what is actually
     ; drawn (measured with InkMid, not the font's line box) sits on the row's centre line.
     ; Never wraps; text that does not fit ends with "..." (0x4000); & is shown as is (0x80).
-    Tip(c, icon, keys, what) {
+    Tip(c, icon, keys, what, font := "Segoe UI Emoji") {
         k := 96 / A_ScreenDPI
         mid := c.y + 14
-        sg.SetFont("s14", "Segoe UI Emoji")
-        sg.AddText("x" (c.x + 2) " y" Round(mid - InkMid("Segoe UI Emoji", 14, false, icon) * k) " w32 h40 BackgroundTrans Center", icon)
+        sz := font = "Segoe UI Emoji" ? 14 : 13         ; (Windows' icon font: a little smaller)
+        sg.SetFont("s" sz, font)
+        sg.AddText("x" (c.x + 2) " y" Round(mid - InkMid(font, sz, false, icon) * k) " w32 h40 BackgroundTrans Center", icon)
         sg.SetFont("s9 bold", "Segoe UI")
         sg.AddText("x" (c.x + 40) " y" Round(mid - InkMid("Segoe UI", 9, true, "H") * k) " w170 h22 BackgroundTrans +0x4000 +0x80", keys)
         sg.SetFont("s9 norm", "Segoe UI")
@@ -3183,10 +3495,10 @@ Gp_Line(cv, x1, y1, x2, y2, hex, width := 1) {
 ; Text inside the box x, y, w, h, centred vertically. align: 0 left, 1 centre, 2 right. px = text height in pixels.
 ; hint: 3 = smoothed and snapped to the pixel grid (any background), 5 = ClearType (only on a
 ; solid fill, like a button's).
-Gp_Text(cv, text, x, y, w, h, hex, px := 12, bold := false, align := 1, hint := 3) {
+Gp_Text(cv, text, x, y, w, h, hex, px := 12, bold := false, align := 1, hint := 3, family := "Segoe UI") {
     k := cv.k
     fam := 0, font := 0, fmt := 0, br := 0
-    DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", "Segoe UI", "ptr", 0, "ptr*", &fam)
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", family, "ptr", 0, "ptr*", &fam)
     DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", px * k, "int", bold ? 1 : 0, "int", 2, "ptr*", &font)
     DllCall("gdiplus\GdipCreateStringFormat", "int", 0, "int", 0, "ptr*", &fmt)
     DllCall("gdiplus\GdipSetStringFormatAlign", "ptr", fmt, "int", align)
@@ -3967,7 +4279,7 @@ BtnHoverTick() {
         try BtnRender(BTN[h], true)
 }
 
-; The mouse with its side buttons, drawn for the Mouse & keys page. The whole picture
+; The mouse with its side buttons, drawn for the Keyboard & mouse page. The whole picture
 ; (labels + mouse) is centred in its 300-wide box.
 MouseArt(win, x, y) {
     pic := win.AddText("x" x " y" y " w300 h200 +0xD", "")
@@ -4906,34 +5218,77 @@ KeyBoxSetter(b, keys) => (*) => SetKeyBox(b, keys)
 ; key comes for 1 second (8 s for the first key). Modifiers alone are not keys; Esc as the
 ; first key cancels. Held keys are counted once (auto-repeat is ignored).
 RecordKeys(b, *) {
-    st := {seq: "", count: 0, down: Map()}
+    hw := b.Hwnd                                ; (b can't be read once its window is closed)
+    st := {groups: [], down: Map()}
+    ; The app's own shortcuts are paused meanwhile, else Ctrl + Caps Lock, Shift + Caps Lock...
+    ; would be caught by them and never reach the recorder. Caps Lock's "always off" (the
+    ; Shift + Caps Lock option) is lifted too: it swallows Caps Lock before the recorder sees it.
+    wasSuspended := A_IsSuspended
+    Suspend(true)
+    capsOn := GetKeyState("CapsLock", "T")
+    if cfg.caps.shiftToggle
+        SetCapsLockState(capsOn ? "On" : "Off")
     b.Text := "Press keys..."
     ih := InputHook("L0 T8")
     ih.KeyOpt("{All}", "NS")
-    ih.KeyOpt("{LCtrl}{RCtrl}{LShift}{RShift}{LAlt}{RAlt}{LWin}{RWin}", "-N-S")
+    ; Ctrl, Shift, Alt and Win work as usual (not swallowed), but are noted, so that a
+    ; modifier pressed after the key still counts: Caps Lock then Ctrl = Ctrl + Caps Lock.
+    ih.KeyOpt("{LCtrl}{RCtrl}{LShift}{RShift}{LAlt}{RAlt}{LWin}{RWin}", "N-S")
     ih.OnKeyDown := KeyDown
     ih.OnKeyUp := (hook, vk, sc) => (st.down.Has(vk) && st.down.Delete(vk))
     ih.Start()
     ih.Wait()
-    if st.count
-        SetKeyBox(b, st.seq)
+    if cfg.caps.shiftToggle
+        SetCapsLockState(capsOn ? "AlwaysOn" : "AlwaysOff")
+    Suspend(wasSuspended)
+    if !DllCall("IsWindow", "ptr", hw)          ; the settings window was closed meanwhile
+        return
+    if st.groups.Length
+        SetKeyBox(b, Seq())
     else
         b.Text := PrettyKeys(KeyBoxValue(b))
 
+    Seq() {
+        out := ""
+        for gr in st.groups
+            out .= gr.mods "{" gr.key "}"
+        return out
+    }
+
     KeyDown(hook, vk, sc) {
-        if st.down.Has(vk)
-            return
-        st.down[vk] := true
-        name := GetKeyName(Format("vk{:x}sc{:x}", vk, sc))
-        mods := (GetKeyState("Ctrl") ? "^" : "") (GetKeyState("Shift") ? "+" : "")
-              . (GetKeyState("Alt") ? "!" : "") (GetKeyState("LWin") || GetKeyState("RWin") ? "#" : "")
-        if name = "Escape" && mods = "" && !st.count {
+        static MODVK := Map(0xA2, "^", 0xA3, "^", 0x11, "^", 0xA0, "+", 0xA1, "+", 0x10, "+"
+                          , 0xA4, "!", 0xA5, "!", 0x12, "!", 0x5B, "#", 0x5C, "#")
+        if !DllCall("IsWindow", "ptr", hw) {
             hook.Stop()
             return
         }
-        st.seq .= mods "{" (StrLen(name) = 1 ? StrLower(name) : name) "}"
-        st.count += 1
-        b.Text := PrettyKeys(st.seq) " ..."
+        if st.down.Has(vk)                      ; held down (auto-repeat)
+            return
+        st.down[vk] := true
+        if MODVK.Has(vk) {                      ; a modifier after the key, while it is still held
+            if st.groups.Length && st.down.Has(st.groups[-1].vk) {
+                gr := st.groups[-1], m := MODVK[vk]
+                if !InStr(gr.mods, m) {
+                    mods := ""
+                    for c in ["^", "+", "!", "#"]
+                        if InStr(gr.mods m, c)
+                            mods .= c
+                    gr.mods := mods
+                    b.Text := PrettyKeys(Seq()) " ..."
+                    hook.Timeout := 1
+                }
+            }
+            return
+        }
+        name := GetKeyName(Format("vk{:x}sc{:x}", vk, sc))
+        mods := (GetKeyState("Ctrl") ? "^" : "") (GetKeyState("Shift") ? "+" : "")
+              . (GetKeyState("Alt") ? "!" : "") (GetKeyState("LWin") || GetKeyState("RWin") ? "#" : "")
+        if name = "Escape" && mods = "" && !st.groups.Length {
+            hook.Stop()
+            return
+        }
+        st.groups.Push({mods: mods, key: StrLen(name) = 1 ? StrLower(name) : name, vk: vk})
+        b.Text := PrettyKeys(Seq()) " ..."
         hook.Timeout := 1                       ; restart: stop 1 s after the last key
     }
 }
@@ -4945,7 +5300,7 @@ PrettyKeys(keys) {
         return "(none)"
     static names := Map("Media_Play_Pause", "Play / Pause", "Media_Next", "Next track"
         , "Media_Prev", "Previous track", "Media_Stop", "Stop media", "Escape", "Esc"
-        , "Volume_Up", "Volume Up", "Volume_Down", "Volume Down", "Volume_Mute", "Mute")
+        , "Volume_Up", "Volume Up", "Volume_Down", "Volume Down", "Volume_Mute", "Mute", "CapsLock", "Caps Lock")
     groups := []
     lastMods := Chr(1)
     pos := 1

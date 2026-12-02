@@ -10,7 +10,7 @@
 
 **Changed**
 - A shortcut that is part of a longer one (Ctrl + Caps Lock inside Ctrl + Shift + Caps Lock) now fires when you let go, so the longer one can still be pressed.
-- The settings window opens at 850 x 850 (less only on a screen too short for it), and the Hotkeys page uses the room: more space between its sections and rows, and a taller Side buttons list. The other pages' lists are taller too.
+- Settings window: a little taller (746 px), laid out on an even grid. The Hotkeys page has three bands (Caps Lock / Start key beside Media Control; Microphone with mute on the left and deafen on the right; Side buttons), and the General page's sections are spread out evenly.
 - Settings pages renamed: "Keyboard & mouse" is now **Hotkeys**, and "Fast scroll" is now **Scrolling** (it has side scroll too).
 
 ## 2.2.3

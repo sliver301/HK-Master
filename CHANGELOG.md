@@ -4,12 +4,13 @@
 
 **New**
 - Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound and the microphone of the app you are in a call with, and only that app, so you can still play or record a voice note in another app. Press it again to undo. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". The tray icon shows red headphones while deafened.
-- Microphone: a new "What it mutes" choice. "All microphones" works as before; "Only the call" mutes just the call app's microphone (with no call, every microphone).
+- Microphone (Settings > Hotkeys): a new "What it mutes" choice. "All microphones" works as before; "Only the call" mutes just the call app's microphone (with no call, every microphone).
 - When a call ends while it is deafened or muted, its sound and microphone come back on by themselves (Windows would otherwise keep that app muted next time).
 
 **Changed**
 - A shortcut that is part of a longer one (Ctrl + Caps Lock inside Ctrl + Shift + Caps Lock) now fires when you let go, so the longer one can still be pressed.
-- The settings window opens at 850 x 850 (less only on a screen too short for it), and the Keyboard & mouse page uses the room: more space between its sections and rows, and a taller Side buttons list. The other pages' lists are taller too.
+- The settings window opens at 850 x 850 (less only on a screen too short for it), and the Hotkeys page uses the room: more space between its sections and rows, and a taller Side buttons list. The other pages' lists are taller too.
+- Settings pages renamed: "Keyboard & mouse" is now **Hotkeys**, and "Fast scroll" is now **Scrolling** (it has side scroll too).
 
 ## 2.2.3
 

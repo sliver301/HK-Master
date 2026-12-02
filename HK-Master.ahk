@@ -879,7 +879,7 @@ CallRestore() {
 ; =============================================================================
 ;  Start key (left Win)
 ; =============================================================================
-; Two shortcuts, each a key + the left Win key, in either order (keys chosen in Keyboard & mouse):
+; Two shortcuts, each a key + the left Win key, in either order (keys chosen on the Hotkeys page):
 ;  - on / off (default Shift + Win or Win + Shift): switches the Start key off and on again.
 ;    It starts on.
 ;  - once (default Caps Lock + Win or Win + Caps Lock): while it is off, the Win key works for
@@ -1803,7 +1803,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Keyboard && mouse", "Fast scroll", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Scrolling", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -4614,7 +4614,7 @@ BtnHoverTick() {
         try BtnRender(BTN[h], true)
 }
 
-; The mouse with its side buttons, drawn for the Keyboard & mouse page. The whole picture
+; The mouse with its side buttons, drawn for the Hotkeys page. The whole picture
 ; (labels + mouse) is centred in its 300-wide box.
 MouseArt(win, x, y) {
     pic := win.AddText("x" x " y" y " w300 h200 +0xD", "")

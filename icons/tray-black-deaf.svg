@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-      <rect width="64" height="64" fill="white"/>
-      <path d="M35,50 V46 A11,11 0 0 1 57,46 V50" fill="none" stroke="black" stroke-width="9.4" stroke-linecap="round"/><rect x="31" y="45" width="8.5" height="14" rx="3" fill="black" stroke="black" stroke-width="9"/><rect x="52.5" y="45" width="8.5" height="14" rx="3" fill="black" stroke="black" stroke-width="9"/></mask>
-<g fill="none" stroke="#000000" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
-<g mask="url(#cut)"><rect x="5" y="3" width="32" height="50" rx="16" ry="16"/><line x1="21" y1="3" x2="21" y2="8"/><line x1="21" y1="16" x2="21" y2="20"/><line x1="5" y1="20" x2="37" y2="20"/><rect x="18.5" y="8" width="5" height="8" rx="2.5"/></g></g>
-<path d="M35,50 V46 A11,11 0 0 1 57,46 V50" fill="none" stroke="#d70f0f" stroke-width="4" stroke-linecap="round"/><rect x="31" y="45" width="8.5" height="14" rx="3" fill="#d70f0f"/><rect x="52.5" y="45" width="8.5" height="14" rx="3" fill="#d70f0f"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="white"/><rect x="42" y="30" width="20" height="32" rx="10" fill="black" stroke="black" stroke-width="7"/></mask>
+<mask id="mb" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="white"/><line x1="42" y1="42" x2="62" y2="42" stroke="black" stroke-width="2.4"/><line x1="52" y1="30" x2="52" y2="42" stroke="black" stroke-width="2.4"/></mask>
+<g mask="url(#cut)" fill="none" stroke="#d70f0f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M8,40 V30 A17,17 0 0 1 42,30 V40"/><rect x="4" y="34" width="11" height="21" rx="4"/><rect x="35" y="34" width="11" height="21" rx="4"/></g>
+<rect x="42" y="30" width="20" height="32" rx="10" fill="#000000" mask="url(#mb)"/>
+</svg>

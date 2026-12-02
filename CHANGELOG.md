@@ -3,8 +3,9 @@
 ## 2.2.4 (not released yet)
 
 **New**
-- Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound and the microphone of the app you are in a call with, and only that app, so you can still play or record a voice note in another app. Press it again to undo. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". The tray icon shows red headphones while deafened.
+- Deafen the call, like Discord: **Ctrl + Shift + Caps Lock** (changeable) mutes the sound and the microphone of the app you are in a call with, and only that app, so you can still play or record a voice note in another app. Press it again to undo. It works with any app: one that is using the microphone and playing sound at the same time counts as the call. With no call, a notice says "No call found". While deafened, the tray icon becomes big red headphones with a small mouse in the corner.
 - Microphone (Settings > Hotkeys): a new "What it mutes" choice. "All microphones" works as before; "Only the call" mutes just the call app's microphone (with no call, every microphone).
+- While the microphone is off, the tray icon is now a big red microphone with a small mouse in the corner. While muted or deafened, Windows 11 shows the icon on the taskbar even if it is normally hidden behind the ^ arrow; afterwards it goes back.
 - When a call ends while it is deafened or muted, its sound and microphone come back on by themselves (Windows would otherwise keep that app muted next time).
 
 **Changed**

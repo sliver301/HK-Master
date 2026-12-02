@@ -6,8 +6,8 @@
 ; =============================================================================
 #Requires AutoHotkey v2.0
 ; Icons for the compiled exe: the app icon, plus the tray icons embedded as resources 300/301
-; (302/303: with a red microphone instead of the gear, while the microphone is off; 304/305: red
-; headphones, while a call is deafened).
+; (302/303: a big red microphone, while the microphone is off; 304/305: red headphones, while a
+; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
 ;@Ahk2Exe-SetVersion 2.2.4
@@ -1747,8 +1747,9 @@ SetupTray() {
     OnMessage(0x1A, (*) => (SetTimer(UpdateTrayIcon, -500), SetTimer(ApplyAppMode, -500)))   ; WM_SETTINGCHANGE: Windows theme may have changed
 }
 
-; White icon on a dark taskbar, black icon on a light one; in place of the gear, red
-; headphones while a call is deafened, else a red microphone while the microphone is off.
+; White icon on a dark taskbar, black icon on a light one. While a call is deafened: big red
+; headphones with a small solid mouse in the corner; while the microphone is off: the same with
+; a red microphone.
 UpdateTrayIcon() {
     light := 0
     try light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")
@@ -1759,6 +1760,57 @@ UpdateTrayIcon() {
         try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (CALL_DEAF != "" ? "-deaf" : MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
     A_IconTip := APP_NAME (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
+    TrayPin(CALL_DEAF != "" || MIC_MUTED)
+}
+
+; Windows 11 tucks tray icons away behind the ^ arrow. While the microphone is off or a call is
+; deafened, HK-Master's icon is put on the taskbar itself (IsPromoted = 1 in its entry under
+; NotifyIconSettings: the switch in Settings > Personalization > Taskbar > Other system tray
+; icons), and put back as it was afterwards. What was changed is kept in the INI ([State]
+; TrayPinned), so a restart puts it back too. Windows 10 has no such entries: nothing happens.
+TrayPin(on) {
+    static base := "HKCU\Control Panel\NotifyIconSettings"
+    saved := ""
+    try saved := IniRead(INI, "State", "TrayPinned", "")
+    if on {
+        if saved != ""                          ; (already done)
+            return
+        SplitPath(A_IsCompiled ? A_ScriptFullPath : A_AhkPath, &me)
+        try Loop Reg, base, "K" {
+            key := base "\" A_LoopRegName
+            path := "", tip := "", was := ""
+            try path := RegRead(key, "ExecutablePath")
+            SplitPath(path, &fn)
+            if fn != me
+                continue
+            try tip := RegRead(key, "InitialTooltip")
+            if !A_IsCompiled && !InStr(tip, APP_NAME)        ; (other AutoHotkey scripts share the exe)
+                continue
+            try was := RegRead(key, "IsPromoted")
+            if was = 1                          ; already on the taskbar: leave it
+                continue
+            RegWrite(1, "REG_DWORD", key, "IsPromoted")
+            saved .= A_LoopRegName ":" was "|"
+        }
+        try IniWrite(saved = "" ? "-" : saved, INI, "State", "TrayPinned")
+        return
+    }
+    if saved = ""
+        return
+    for item in StrSplit(saved, "|")
+        if RegExMatch(item, "^(.+):(\d*)$", &m) {
+            key := base "\" m[1], now := ""
+            try now := RegRead(key, "IsPromoted")
+            if now != 1                         ; changed by hand meanwhile: leave it
+                continue
+            ; (braces: v2's "try" has its own "else")
+            if m[2] = "" {
+                try RegDelete(key, "IsPromoted")
+            } else {
+                try RegWrite(m[2], "REG_DWORD", key, "IsPromoted")
+            }
+        }
+    try IniDelete(INI, "State", "TrayPinned")
 }
 
 TogglePause(name, pos, menu) {

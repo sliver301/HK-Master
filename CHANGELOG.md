@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.5
+
+**New**
+- Numpad buttons, like a Stream Deck: turn **Num Lock off** and every numpad key (0 to 9, the dot, and / * - + Enter) can be a button you set up yourself. With Num Lock on, the numpad types numbers as always, and a key you leave empty keeps its normal job.
+- A button runs a list of steps from top to bottom. There are 12 kinds: open websites (in the default browser, Chrome, Edge or Firefox, optionally all in a new window), open an app, file or folder (minimised, maximised, as administrator, or just brought to the front if it is already open), press a shortcut, type text (with {date}, {time} and {clipboard}), media and volume (including the microphone mute and deafen), play a sound with its own volume, say something out loud, window actions (switch to an app, minimise, maximise, keep on top, move to the next screen, close), system actions (lock, sleep, snip, show the desktop, a Windows Settings page, empty the Recycle Bin), run a command in Command Prompt or PowerShell, wait, and HK-Master's own actions.
+- Each key has a **tap** list and a **hold** list (hold time adjustable), and can be a **toggle** that runs a second list on every second press. Esc, or the same key again, stops a list that is still waiting.
+- New **Numpad** tab in Settings with a drawn numpad: keys light up and sink a little under the mouse and press down when clicked; clicking one (or pressing that real key while the tab is in front) opens it in the editor, with its name, colour, icon and steps. **Test** runs it at once; **Copy to...** copies it to another key.
+- A small notice names the button that ran, and another says "Numpad: buttons" or "Numpad: numbers" when Num Lock is pressed (both can be turned off). Num Lock can also be set to numbers or buttons every time the app starts.
+- The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page lists the numpad buttons that are set up.
+
 ## 2.2.4
 
 **New**

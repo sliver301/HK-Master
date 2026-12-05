@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.4
+;@Ahk2Exe-SetVersion 2.2.5
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.4"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.5"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -152,6 +152,12 @@ global DEAF_MICS := []         ; microphones muted by deafen (device ids), on ag
 global CALL_MIC := ""          ; the app whose call microphone alone is muted (Microphone: "Only the call")
 global CALL_FIX := Map()       ; apps still to unmute (exe -> "0" sound / "1" microphone / "01"), kept in the INI
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
+; Numpad buttons (SetupPad)
+global PAD_DOWN := Map()     ; key id -> {held, last} while the key is down
+global PAD_TOG := Map()      ; toggle keys: id -> true when the next tap runs the second list
+global PAD_RUN := Map()      ; id -> run number of a list with waits still running (pressing again stops it)
+global PAD_GEN := 0
+global PAD_UI := 0           ; the Numpad settings page while it is open: {shown, pick(id), lock()}
 ; Remote desktop / VM windows: a scroll message sent to them never reaches the remote PC
 ; (they only forward real input), so Shift + wheel is passed through untouched. Run the
 ; script on the remote PC as well to get fast scroll there.
@@ -180,6 +186,7 @@ SetupCapsLock()
 SetupStartKey()
 CallRestore()
 SetupMic()
+SetupPad()
 SetupTray()
 OnMessage(0x20A, SliderWheel)          ; WM_MOUSEWHEEL
 RegisterHotstrings()
@@ -1729,6 +1736,7 @@ LoadConfig() {
             c.fs.realMap[e] := true
         }
     }
+    c.pad := PadLoad()                                 ; Numpad buttons
     return c
 }
 
@@ -1806,6 +1814,1527 @@ SaveConfig(c) {
         list .= (list = "" ? "" : ",") e
     IniWrite(list, INI, "FastScroll", "canvasApps")
     try IniDelete(INI, "FastScroll", "exclude")
+    PadSave(c.pad)
+}
+
+; =============================================================================
+;  Numpad buttons (a Stream Deck on the numpad)
+; =============================================================================
+; With Num Lock off, Windows sends the numpad keys under their own names (NumpadEnd, NumpadClear,
+; NumpadUp...), apart from the normal End, arrows and Home, so they can be taken without touching
+; those. / * - + and Enter type the same with Num Lock on or off; they too are only taken while
+; Num Lock is off. A key with nothing to do keeps its normal job (it is not taken at all).
+; Each key has a tap list and a hold list of steps (PadStep), run top to bottom; a "toggle" key
+; runs its tap list and its second list in turn. Settings > Numpad draws the pad (PadPage).
+
+; id, hotkey, cap (drawn on the key), what it does with Num Lock off, column, row, width, height
+PAD_KEYS() {
+    static keys := 0
+    if keys
+        return keys
+    keys := []
+    for r in [["NumLock", "NumLock", "Num Lock", "", 1, 1, 1, 1]
+            , ["Div", "NumpadDiv", "/", "Types /", 2, 1, 1, 1], ["Mult", "NumpadMult", "*", "Types *", 3, 1, 1, 1]
+            , ["Sub", "NumpadSub", "-", "Types -", 4, 1, 1, 1]
+            , ["7", "NumpadHome", "7", "Home", 1, 2, 1, 1], ["8", "NumpadUp", "8", "Up", 2, 2, 1, 1]
+            , ["9", "NumpadPgUp", "9", "Page Up", 3, 2, 1, 1], ["Add", "NumpadAdd", "+", "Types +", 4, 2, 1, 2]
+            , ["4", "NumpadLeft", "4", "Left", 1, 3, 1, 1], ["5", "NumpadClear", "5", "Nothing", 2, 3, 1, 1]
+            , ["6", "NumpadRight", "6", "Right", 3, 3, 1, 1]
+            , ["1", "NumpadEnd", "1", "End", 1, 4, 1, 1], ["2", "NumpadDown", "2", "Down", 2, 4, 1, 1]
+            , ["3", "NumpadPgDn", "3", "Page Down", 3, 4, 1, 1], ["Enter", "NumpadEnter", "Enter", "Enter", 4, 4, 1, 2]
+            , ["0", "NumpadIns", "0", "Insert", 1, 5, 2, 1], ["Dot", "NumpadDel", ".", "Delete", 3, 5, 1, 1]]
+        keys.Push({id: r[1], hk: r[2], cap: r[3], normal: r[4], c: r[5], r: r[6], cw: r[7], rh: r[8]})
+    return keys
+}
+
+PadKeyDef(id) {
+    for kd in PAD_KEYS()
+        if kd.id = id
+            return kd
+    return 0
+}
+
+PadKeyTitle(id) => "Numpad " PadKeyDef(id).cap
+
+; Hotkey name ("NumpadEnd" or "NumpadEnd up") -> key id.
+PadIdOf(name) {
+    static ids := 0
+    if !ids {
+        ids := Map()
+        for kd in PAD_KEYS()
+            ids[kd.hk] := kd.id
+    }
+    name := RegExReplace(name, "i) up$")
+    return ids.Has(name) ? ids[name] : ""
+}
+
+PadNewKey() => ({name: "", color: "", icon: 0, toggle: 0, tap: [], hold: [], tap2: []})
+
+; A key read from the settings file (or cloned): every property there, of the right kind.
+PadKeyFix(o) {
+    if !IsObject(o) || o is Array
+        return 0
+    n := PadNewKey()
+    for p in ["name", "color"]
+        if o.HasOwnProp(p) && !IsObject(o.%p%)
+            n.%p% := String(o.%p%)
+    if !RegExMatch(n.color, "^[0-9A-Fa-f]{6}$")
+        n.color := ""
+    n.icon := o.HasOwnProp("icon") && IsNumber(o.icon) ? Integer(o.icon) : 0
+    n.toggle := o.HasOwnProp("toggle") && o.toggle ? 1 : 0
+    for p in ["tap", "hold", "tap2"]
+        if o.HasOwnProp(p) && o.%p% is Array
+            for s in o.%p%
+                if IsObject(s) && !(s is Array) && s.HasOwnProp("k")
+                    n.%p%.Push(s)
+    return n
+}
+
+PadKeyUsed(key) => key && (key.tap.Length || key.hold.Length || (key.toggle && key.tap2.Length))
+
+PadKeyClone(key) => PadKeyFix(PadParse(PadJson(key)))
+
+PadClone(p) {
+    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, start: p.start, holdMs: p.holdMs, keys: Map()}
+    for id, key in p.keys
+        c.keys[id] := PadKeyClone(key)
+    return c
+}
+
+PadLoad() {
+    p := {keys: Map()}
+    p.enabled := Rd("Numpad", "Enabled", 1) = 1
+    p.notice := Rd("Numpad", "Notice", 1) = 1
+    p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
+    p.start := Rd("Numpad", "Start", "keep")
+    if p.start != "numbers" && p.start != "buttons"
+        p.start := "keep"
+    p.holdMs := Min(2000, Max(200, NumOr(Rd("Numpad", "HoldMs", 400), 400)))
+    if Rd("Numpad", "Saved", 0) != 1 {                ; first time: a few harmless examples
+        PadStarter(p)
+        return p
+    }
+    for kd in PAD_KEYS() {
+        v := Rd("Numpad", "Key_" kd.id, "")
+        if v != "" && kd.id != "NumLock" && (key := PadKeyFix(PadParse(v)))
+            p.keys[kd.id] := key
+    }
+    return p
+}
+
+; The example layout of a fresh install: media on 7 8 9 / 4 5 6, Settings on /.
+PadStarter(p) {
+    for r in [["7", "Previous", "prev"], ["8", "Play / Pause", "play"], ["9", "Next", "next"]
+            , ["4", "Volume -", "down"], ["5", "Mute", "mute"], ["6", "Volume +", "up"]] {
+        key := PadNewKey()
+        key.name := r[2]
+        key.tap.Push({k: "media", what: r[3]})
+        p.keys[r[1]] := key
+    }
+    key := PadNewKey()
+    key.name := "HK-Master"
+    key.tap.Push({k: "hk", what: "settings"})
+    p.keys["Div"] := key
+}
+
+PadSave(p) {
+    try IniDelete(INI, "Numpad")
+    IniWrite(1, INI, "Numpad", "Saved")
+    IniWrite(p.enabled ? 1 : 0, INI, "Numpad", "Enabled")
+    IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
+    IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
+    IniWrite(p.start, INI, "Numpad", "Start")
+    IniWrite(Round(p.holdMs), INI, "Numpad", "HoldMs")
+    for id, key in p.keys
+        if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
+            IniWrite(PadJson(key), INI, "Numpad", "Key_" id)
+}
+
+PadSig(p) {
+    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.start "|" Round(p.holdMs)
+    for id, key in p.keys
+        if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
+            s .= "`n" id "=" PadJson(key)
+    return s
+}
+
+; ---- A little JSON, for one key per line in the settings file -----------------
+PadJson(v) {
+    if v is Array {
+        s := ""
+        for x in v
+            s .= (s = "" ? "" : ",") PadJson(x)
+        return "[" s "]"
+    }
+    if IsObject(v) {
+        s := ""
+        for name, x in v.OwnProps()
+            s .= (s = "" ? "" : ",") PadJsonStr(name) ":" PadJson(x)
+        return "{" s "}"
+    }
+    if v is Number
+        return String(v)
+    return PadJsonStr(v)
+}
+
+PadJsonStr(s) {
+    s := StrReplace(StrReplace(String(s), "\", "\\"), '"', '\"')
+    s := StrReplace(StrReplace(StrReplace(s, "`r", "\r"), "`n", "\n"), "`t", "\t")
+    return '"' s '"'
+}
+
+; Returns "" when the text isn't valid.
+PadParse(s) {
+    pos := 1, n := StrLen(s)
+    try {
+        v := Val()
+        return v
+    }
+    return ""
+
+    Val() {
+        Ws()
+        ch := SubStr(s, pos, 1)
+        if ch = "{" {
+            o := {}
+            pos++, Ws()
+            if SubStr(s, pos, 1) = "}" {
+                pos++
+                return o
+            }
+            Loop {
+                Ws()
+                name := Str()
+                Ws()
+                if SubStr(s, pos, 1) != ":"
+                    throw Error("json")
+                pos++
+                o.%name% := Val()
+                Ws()
+                ch := SubStr(s, pos, 1), pos++
+                if ch = "}"
+                    return o
+                if ch != ","
+                    throw Error("json")
+            }
+        }
+        if ch = "[" {
+            a := []
+            pos++, Ws()
+            if SubStr(s, pos, 1) = "]" {
+                pos++
+                return a
+            }
+            Loop {
+                a.Push(Val())
+                Ws()
+                ch := SubStr(s, pos, 1), pos++
+                if ch = "]"
+                    return a
+                if ch != ","
+                    throw Error("json")
+            }
+        }
+        if ch = '"'
+            return Str()
+        if RegExMatch(s, "-?\d+(\.\d+)?", &m, pos) && m.Pos = pos {
+            pos += m.Len
+            return Number(m[0])
+        }
+        throw Error("json")
+    }
+    Str() {
+        if SubStr(s, pos, 1) != '"'
+            throw Error("json")
+        pos++
+        out := ""
+        Loop {
+            if pos > n
+                throw Error("json")
+            ch := SubStr(s, pos, 1), pos++
+            if ch = '"'
+                return out
+            if ch = "\" {
+                e := SubStr(s, pos, 1), pos++
+                out .= e = "n" ? "`n" : e = "r" ? "`r" : e = "t" ? "`t" : e
+            } else
+                out .= ch
+        }
+    }
+    Ws() {
+        while pos <= n && InStr(" `t`r`n", SubStr(s, pos, 1))
+            pos++
+    }
+}
+
+; ---- Hotkeys -------------------------------------------------------------------
+; (their globals, PAD_DOWN ... PAD_UI, are at the top of the script)
+
+; Registered once; whether a key is taken is decided each time it is pressed (PadHot).
+; S: they also work while the app is paused, but only on keys that can resume it (PadHot).
+SetupPad() {
+    HotIf(PadHot)
+    for kd in PAD_KEYS() {
+        if kd.id = "NumLock"
+            continue
+        Hotkey(kd.hk, PadDown.Bind(kd.id), "S")
+        Hotkey(kd.hk " up", PadUp.Bind(kd.id), "S")
+    }
+    HotIf((*) => PAD_RUN.Count > 0)
+    Hotkey("~Esc", (*) => PAD_RUN.Clear())                 ; Esc stops a list that is still waiting
+    HotIf((*) => cfg.pad.enabled)
+    Hotkey("~NumLock", (*) => SetTimer(PadLockShow, -80))
+    HotIf()
+    if cfg.pad.start = "numbers"
+        SetNumLockState("On")
+    else if cfg.pad.start = "buttons"
+        SetNumLockState("Off")
+}
+
+PadHot(name) {
+    if !cfg.pad.enabled || GetKeyState("NumLock", "T")
+        return false
+    id := PadIdOf(name)
+    if A_IsSuspended                                        ; paused: only a key that can resume
+        return cfg.pad.keys.Has(id) && PadHasPause(cfg.pad.keys[id])
+    if PadEditing()
+        return true
+    return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
+}
+
+PadHasPause(key) {
+    for lst in [key.tap, key.hold, key.tap2]
+        for s in lst
+            if s.k = "hk" && s.HasOwnProp("what") && s.what = "pause"
+                return true
+    return false
+}
+
+; Settings is in front on the Numpad page: a numpad key picks that key in the editor.
+PadEditing() => IsObject(PAD_UI) && PAD_UI.shown && SettingsGui && WinActive("ahk_id " SettingsGui.Hwnd)
+
+PadDown(id, *) {
+    if PAD_DOWN.Has(id) {                                   ; auto-repeat while it is held
+        st := PAD_DOWN[id]
+        if A_TickCount - st.last < 1100 {
+            st.last := A_TickCount
+            return
+        }
+        PAD_DOWN.Delete(id)                                 ; its "up" was missed: a new press
+    }
+    st := {held: false, last: A_TickCount}
+    PAD_DOWN[id] := st
+    if PadEditing() {
+        st.held := true
+        PAD_UI.pick.Call(id)
+        return
+    }
+    if !cfg.pad.keys.Has(id)
+        return
+    key := cfg.pad.keys[id]
+    if PAD_RUN.Has(id) {                                    ; still running: this press stops it
+        PAD_RUN.Delete(id)
+        st.held := true
+        PadNotice("Stopped: " PadKeyLabel(id, key), 0xE71A)
+        return
+    }
+    if !key.hold.Length {                                   ; nothing on hold: run at once
+        st.held := true
+        PadTap(id, key)
+        return
+    }
+    SetTimer(PadHoldCheck.Bind(id, st), -cfg.pad.holdMs)
+}
+
+PadHoldCheck(id, st) {
+    if !PAD_DOWN.Has(id) || PAD_DOWN[id] != st || st.held || !cfg.pad.keys.Has(id)
+        return
+    st.held := true
+    key := cfg.pad.keys[id]
+    PadStart(id, key.hold, PadKeyLabel(id, key) " (hold)", PadKeyGlyph(key, key.hold))
+}
+
+PadUp(id, *) {
+    if !PAD_DOWN.Has(id)
+        return
+    st := PAD_DOWN[id]
+    PAD_DOWN.Delete(id)
+    if !st.held && cfg.pad.keys.Has(id)
+        PadTap(id, cfg.pad.keys[id])
+}
+
+; A tap: the tap list; on a toggle key, every second tap runs the second list.
+PadTap(id, key) {
+    steps := key.tap
+    if key.toggle && key.tap2.Length {
+        second := PAD_TOG.Has(id) && PAD_TOG[id]
+        PAD_TOG[id] := !second
+        if second
+            steps := key.tap2
+    }
+    PadStart(id, steps, PadKeyLabel(id, key), PadKeyGlyph(key, steps))
+}
+
+; Runs the steps in their own thread, so the hotkey is free at once.
+PadStart(id, steps, label, glyph := 0xE80A, notice := true) {
+    if !steps.Length
+        return
+    if notice && cfg.pad.notice
+        PadNotice(label, glyph)
+    SetTimer(PadRunSteps.Bind(id, steps), -1)
+}
+
+PadRunSteps(id, steps) {
+    global PAD_GEN
+    run := ++PAD_GEN
+    waits := false
+    for s in steps
+        if s.k = "wait"
+            waits := true
+    if waits
+        PAD_RUN[id] := run
+    for s in steps {
+        if waits && !(PAD_RUN.Has(id) && PAD_RUN[id] = run)
+            break                                           ; stopped (Esc or the key again)
+        try PadStep(s, id, run)
+        catch as e
+            PadNotice("Couldn't: " PadStepText(s), 0xE783)
+    }
+    if PAD_RUN.Has(id) && PAD_RUN[id] = run
+        PAD_RUN.Delete(id)
+}
+
+PadNotice(text, glyph := 0xE80A) => MicOsd(false, text, glyph)
+
+; The key's name, else what its first step does.
+PadKeyLabel(id, key) {
+    if key.name != ""
+        return key.name
+    for lst in [key.tap, key.hold]
+        if lst.Length
+            return PadStepText(lst[1])
+    return PadKeyTitle(id)
+}
+
+; ---- Steps -----------------------------------------------------------------------
+; kind, name in the Add step menu, icon (Windows' icon font)
+PAD_KINDS() => [["web", "Open websites", 0xE774], ["app", "Open an app, file or folder", 0xE8E5]
+    , ["keys", "Press a shortcut", 0xE765], ["text", "Type text", 0xE8D2]
+    , ["media", "Media and volume", 0xE768], ["sound", "Play a sound", 0xE8D6]
+    , ["say", "Say something out loud", 0xE7F5], ["window", "Window", 0xE8A7]
+    , ["system", "System", 0xE7E8], ["cmd", "Run a command", 0xE756]
+    , ["wait", "Wait", 0xE916], ["hk", "HK-Master", 0xE713]]
+
+PadKindName(kind) {
+    for kd in PAD_KINDS()
+        if kd[1] = kind
+            return kd[2]
+    return kind
+}
+
+; The fields of each kind of step (the step dialog is built from these).
+; type: line, multi, path, num, drop (items / vals), check, keys. when: [field, value] = shown
+; only while that drop-down has that value.
+PadFields(kind) {
+    switch kind {
+        case "web":
+            return [{f: "urls", type: "multi", label: "Links, one per line", h: 100, def: ""}
+                , {f: "browser", type: "drop", label: "Browser", def: "default"
+                    , items: ["Default browser", "Chrome", "Edge", "Firefox"], vals: ["default", "chrome", "edge", "firefox"]}
+                , {f: "newWin", type: "check", label: "All in a new window", def: 0}]
+        case "app":
+            return [{f: "path", type: "path", label: "App, file or folder", def: "", mode: "any"}
+                , {f: "args", type: "line", label: "Arguments (optional)", def: ""}
+                , {f: "show", type: "drop", label: "Window", def: "normal"
+                    , items: ["Normal", "Minimised", "Maximised"], vals: ["normal", "min", "max"]}
+                , {f: "focus", type: "check", label: "If it is already open, bring it to the front", def: 1}
+                , {f: "admin", type: "check", label: "Run as administrator", def: 0}]
+        case "keys":
+            return [{f: "keys", type: "keys", label: "Shortcut", def: "", note: "Click the box and press the keys. Sent to the window in front."}]
+        case "text":
+            return [{f: "text", type: "multi", label: "Text", h: 120, def: "", note: "Fill-ins: {date}  {time}  {clipboard}"}]
+        case "media":
+            return [{f: "what", type: "drop", label: "Action", def: "play"
+                    , items: ["Play / pause", "Next track", "Previous track", "Stop", "Volume up", "Volume down"
+                        , "Mute / unmute", "Set the volume", "Microphone on / off", "Deafen the call"]
+                    , vals: ["play", "next", "prev", "stop", "up", "down", "mute", "set", "mic", "deafen"]}
+                , {f: "vol", type: "num", label: "Volume (%)", def: 50, when: ["what", "set"]}]
+        case "sound":
+            return [{f: "path", type: "path", label: "Sound file", def: "", mode: "sound"}
+                , {f: "vol", type: "num", label: "Volume (%)", def: 100}
+                , {f: "stop", type: "check", label: "Pressing the key again stops it", def: 1}]
+        case "say":
+            return [{f: "text", type: "multi", label: "Words to say", h: 80, def: "", note: "Read out by Windows' own voice."}]
+        case "window":
+            return [{f: "what", type: "drop", label: "Action", def: "switch"
+                    , items: ["Switch to an app", "Minimise", "Maximise / restore", "Keep on top (on / off)", "Move to the next screen", "Close"]
+                    , vals: ["switch", "min", "max", "top", "next", "close"]}
+                , {f: "path", type: "path", label: "App", def: "", mode: "exe", when: ["what", "switch"]
+                    , note: "Starts it if it isn't open. The others act on the window in front."}]
+        case "system":
+            return [{f: "what", type: "drop", label: "Action", def: "lock"
+                    , items: ["Lock the PC", "Sleep", "Screenshot (snip)", "Show the desktop", "Open a Windows Settings page", "Empty the Recycle Bin"]
+                    , vals: ["lock", "sleep", "snip", "desktop", "settings", "bin"]}
+                , {f: "page", type: "drop", label: "Settings page", def: "sound", when: ["what", "settings"]
+                    , items: ["Sound", "Display", "Bluetooth & devices", "Wi-Fi", "Apps", "Default apps", "Mouse", "Power", "Personalisation", "Windows Update"]
+                    , vals: ["sound", "display", "bluetooth", "network-wifi", "appsfeatures", "defaultapps", "mousetouchpad", "powersleep", "personalization", "windowsupdate"]}]
+        case "cmd":
+            return [{f: "line", type: "multi", label: "Command", h: 80, def: ""}
+                , {f: "shell", type: "drop", label: "Run it in", def: "cmd", items: ["Command Prompt", "PowerShell"], vals: ["cmd", "ps"]}
+                , {f: "hidden", type: "check", label: "Hidden (no window)", def: 1}]
+        case "wait":
+            return [{f: "sec", type: "num", label: "Seconds", def: 1, note: "Esc, or the same key again, stops the rest."}]
+        case "hk":
+            return [{f: "what", type: "drop", label: "Action", def: "settings"
+                    , items: ["Open HK-Master settings", "Pause / resume all shortcuts", "Fast scroll on / off", "Start key on / off"]
+                    , vals: ["settings", "pause", "fastscroll", "startkey"]}]
+    }
+    return []
+}
+
+; The name a drop-down shows for a step's value.
+PadItem(kind, f, val) {
+    for fd in PadFields(kind)
+        if fd.f = f && fd.HasOwnProp("vals")
+            for i, v in fd.vals
+                if v = val
+                    return fd.items[i]
+    return val
+}
+
+PadField(s, f, def := "") => s.HasOwnProp(f) ? s.%f% : def
+
+; One line per step, in plain words ("Open Revit", "Wait 3 s").
+PadStepText(s) {
+    switch s.k {
+        case "web":
+            urls := PadUrls(PadField(s, "urls"))
+            if !urls.Length
+                return "Open websites"
+            host := RegExReplace(urls[1], "i)^[a-z][a-z0-9+.-]*://(www\.)?")
+            host := RegExReplace(host, "[/?#].*$")
+            return "Open " host (urls.Length > 1 ? " + " (urls.Length - 1) " more" : "")
+        case "app":
+            return "Open " PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
+        case "keys":
+            return "Press " PrettyKeys(PadField(s, "keys"))
+        case "text":
+            return "Type " PadQuote(PadField(s, "text"))
+        case "media":
+            w := PadField(s, "what", "play")
+            return w = "set" ? "Volume " Round(NumOr(PadField(s, "vol"), 50)) "%" : PadItem("media", "what", w)
+        case "sound":
+            return "Play " PadFileName(PadField(s, "path"))
+        case "say":
+            return "Say " PadQuote(PadField(s, "text"))
+        case "window":
+            w := PadField(s, "what", "switch")
+            return w = "switch" ? "Switch to " PadFileName(PadField(s, "path")) : PadItem("window", "what", w)
+        case "system":
+            w := PadField(s, "what", "lock")
+            return w = "settings" ? "Settings: " PadItem("system", "page", PadField(s, "page", "sound")) : PadItem("system", "what", w)
+        case "cmd":
+            return "Run " PadQuote(PadField(s, "line"))
+        case "wait":
+            return "Wait " PadField(s, "sec", 1) " s"
+        case "hk":
+            return PadItem("hk", "what", PadField(s, "what", "settings"))
+    }
+    return s.k
+}
+
+PadQuote(t) {
+    t := Trim(RegExReplace(t, "\s+", " "))
+    return '"' (StrLen(t) > 28 ? SubStr(t, 1, 27) "…" : t) '"'
+}
+
+PadFileName(p) {
+    p := RTrim(p, "\/")
+    SplitPath(p, , , , &stem)
+    return stem != "" ? stem : p
+}
+
+PadUrls(text) {
+    out := []
+    for u in StrSplit(text, "`n", "`r") {
+        u := Trim(u)
+        if u = ""
+            continue
+        if !RegExMatch(u, "i)^[a-z][a-z0-9+.-]*:")
+            u := "https://" u
+        out.Push(u)
+    }
+    return out
+}
+
+; The icon a key shows: its own, else one for its first step.
+PadKeyGlyph(key, steps := 0) {
+    if key && key.icon
+        return key.icon
+    if !steps
+        steps := key && key.tap.Length ? key.tap : (key ? key.hold : [])
+    return steps.Length ? PadStepGlyph(steps[1]) : 0xE80A
+}
+
+PadStepGlyph(s) {
+    static media := Map("play", 0xE768, "next", 0xE893, "prev", 0xE892, "stop", 0xE71A, "up", 0xE995, "down", 0xE993
+        , "mute", 0xE74F, "set", 0xE767, "mic", 0xE720, "deafen", 0xE7F6)
+    static sys := Map("lock", 0xE72E, "sleep", 0xE708, "snip", 0xE722, "desktop", 0xE7F4, "settings", 0xE713, "bin", 0xE74D)
+    static win := Map("switch", 0xE8A7, "min", 0xE921, "max", 0xE922, "top", 0xE718, "next", 0xE7F4, "close", 0xE8BB)
+    static hk := Map("settings", 0xE713, "pause", 0xE769, "fastscroll", 0xE8CB, "startkey", 0xE765)
+    w := PadField(s, "what", "")
+    switch s.k {
+        case "media":
+            if media.Has(w)
+                return media[w]
+        case "system":
+            if sys.Has(w)
+                return sys[w]
+        case "window":
+            if win.Has(w)
+                return win[w]
+        case "hk":
+            if hk.Has(w)
+                return hk[w]
+    }
+    for kd in PAD_KINDS()
+        if kd[1] = s.k
+            return kd[3]
+    return 0xE80A
+}
+
+; The icons a key can be given by hand (Settings > Numpad > Icon).
+PAD_ICONS() => [["Automatic", 0], ["Star", 0xE734], ["Heart", 0xEB51], ["Home", 0xE80F], ["Mail", 0xE715]
+    , ["Folder", 0xE8B7], ["Globe", 0xE774], ["Music", 0xE8D6], ["Video", 0xE714], ["Camera", 0xE722]
+    , ["Calendar", 0xE787], ["Phone", 0xE717], ["Chat", 0xE8BD], ["Code", 0xE943], ["Game", 0xE7FC]
+    , ["Light bulb", 0xEA80], ["Flag", 0xE7C1], ["Pin", 0xE718], ["Cloud", 0xE753], ["Lock", 0xE72E]
+    , ["Power", 0xE7E8], ["Settings", 0xE713], ["Keyboard", 0xE765], ["Microphone", 0xE720]]
+
+; Runs one step. id / run: to stop a wait when the key is pressed again or Esc.
+PadStep(s, id, run) {
+    switch s.k {
+        case "web":
+            PadWeb(s)
+        case "app":
+            path := PadExpand(PadField(s, "path"))
+            if path = ""
+                throw Error("no path")
+            if PadField(s, "focus", 1) && RegExMatch(path, "i)\.exe$") && PadFocusExe(path)
+                return
+            target := (InStr(path, " ") ? '"' path '"' : path) (PadField(s, "args") != "" ? " " PadField(s, "args") : "")
+            if PadField(s, "admin", 0)
+                target := "*RunAs " target
+            SplitPath(path, , &dir)
+            sh := PadField(s, "show", "normal")
+            Run(target, DirExist(dir) ? dir : "", sh = "min" ? "Min" : sh = "max" ? "Max" : "")
+        case "keys":
+            if PadField(s, "keys") = ""
+                throw Error("no keys")
+            Send(PadField(s, "keys"))
+        case "text":
+            PadType(PadFill(PadField(s, "text")))
+        case "media":
+            PadMedia(s)
+        case "sound":
+            PadSound(s, id)
+        case "say":
+            PadSay(PadFill(PadField(s, "text")))
+        case "window":
+            PadWindow(s)
+        case "system":
+            switch PadField(s, "what", "lock") {
+                case "lock": DllCall("LockWorkStation")
+                case "sleep": DllCall("PowrProf\SetSuspendState", "int", 0, "int", 0, "int", 0)
+                case "snip": Send("#+s")
+                case "desktop": Send("#d")
+                case "settings": Run("ms-settings:" PadField(s, "page", "sound"))
+                case "bin": DllCall("shell32\SHEmptyRecycleBinW", "ptr", 0, "ptr", 0, "uint", 0)   ; Windows asks first
+            }
+        case "cmd":
+            line := PadField(s, "line")
+            if Trim(line) = ""
+                throw Error("no command")
+            hide := PadField(s, "hidden", 1)
+            home := EnvGet("USERPROFILE")
+            if PadField(s, "shell", "cmd") = "ps"
+                Run("powershell.exe -NoProfile -ExecutionPolicy Bypass " (hide ? "" : "-NoExit ") "-EncodedCommand " PadB64(line), home, hide ? "Hide" : "")
+            else
+                Run(A_ComSpec (hide ? " /c " : " /k ") '"' StrReplace(line, "`n", " & ") '"', home, hide ? "Hide" : "")
+        case "wait":
+            ends := A_TickCount + Round(NumOr(PadField(s, "sec", 1), 1) * 1000)
+            while A_TickCount < ends {
+                if !(PAD_RUN.Has(id) && PAD_RUN[id] = run)
+                    return
+                Sleep(Min(50, ends - A_TickCount))
+            }
+        case "hk":
+            switch PadField(s, "what", "settings") {
+                case "settings": ShowSettings()
+                case "pause":
+                    Suspend(-1)
+                    try A_TrayMenu.ToggleCheck("Pause all shortcuts")
+                    FS_Stop()
+                    PadNotice(A_IsSuspended ? "All shortcuts paused" : "Shortcuts on again", A_IsSuspended ? 0xE769 : 0xE768)
+                case "fastscroll":
+                    cfg.fs.enabled := !cfg.fs.enabled
+                    IniWrite(cfg.fs.enabled ? 1 : 0, INI, "FastScroll", "Enabled")
+                    PadNotice(cfg.fs.enabled ? "Fast scroll on" : "Fast scroll off", 0xE8CB)
+                case "startkey":
+                    if cfg.win.enabled
+                        StartKeySwitch()
+            }
+    }
+}
+
+; Environment variables in a path (%USERPROFILE%\...).
+PadExpand(p) {
+    p := Trim(p, " `t`"")
+    if !InStr(p, "%")
+        return p
+    buf := Buffer(4096 * 2)
+    DllCall("ExpandEnvironmentStringsW", "str", p, "ptr", buf, "uint", 4096)
+    return StrGet(buf)
+}
+
+; A window of that app is open: bring it to the front (restored if minimised). False if none.
+PadFocusExe(path) {
+    SplitPath(path, &exe)
+    for hw in WinGetList("ahk_exe " exe) {
+        try {
+            if WinGetTitle(hw) = "" || !(WinGetStyle(hw) & 0x10000000)     ; WS_VISIBLE
+                continue
+            if WinGetMinMax(hw) = -1
+                WinRestore(hw)
+            WinActivate(hw)
+            return true
+        }
+    }
+    return false
+}
+
+PadWeb(s) {
+    urls := PadUrls(PadField(s, "urls"))
+    if !urls.Length
+        throw Error("no links")
+    br := PadField(s, "browser", "default")
+    newWin := PadField(s, "newWin", 0)
+    if br = "default" && !newWin {                     ; Windows opens each in the default browser
+        for u in urls
+            Run(u)
+        return
+    }
+    exe := br = "chrome" ? "chrome.exe" : br = "edge" ? "msedge.exe" : br = "firefox" ? "firefox.exe" : PadDefaultBrowser()
+    SplitPath(exe, &name)
+    q := ""
+    for u in urls
+        q .= ' "' u '"'
+    if RegExMatch(name, "i)^(firefox|librewolf|waterfox|floorp|zen)\.exe$") {
+        if newWin {
+            Run('"' exe '" -new-window "' urls[1] '"')
+            if urls.Length > 1 {
+                Sleep(700)
+                q := ""
+                Loop urls.Length - 1
+                    q .= ' "' urls[A_Index + 1] '"'
+                Run('"' exe '"' q)
+            }
+        } else
+            Run('"' exe '"' q)
+    } else if exe != ""                                ; Chrome, Edge, Brave, Vivaldi, Opera...
+        Run('"' exe '"' (newWin ? " --new-window" : "") q)
+    else
+        for u in urls
+            Run(u)
+}
+
+; The default browser's exe (from the https handler), or "".
+PadDefaultBrowser() {
+    try {
+        prog := RegRead("HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice", "ProgId")
+        cmd := RegRead("HKCR\" prog "\shell\open\command")
+        if RegExMatch(cmd, '^\s*"([^"]+)"', &m) || RegExMatch(cmd, "^\s*(\S+)", &m)
+            return m[1]
+    }
+    return ""
+}
+
+; {date} {time} {clipboard} in a text.
+PadFill(t) {
+    if !InStr(t, "{")
+        return t
+    t := StrReplace(t, "{date}", FormatTime(, "ShortDate"))
+    t := StrReplace(t, "{time}", FormatTime(, "Time"))
+    if InStr(t, "{clipboard}")
+        t := StrReplace(t, "{clipboard}", A_Clipboard)
+    return t
+}
+
+; Short text is typed; long or multi-line text is pasted (faster, and line breaks stay as they are).
+PadType(t) {
+    if t = ""
+        throw Error("no text")
+    if StrLen(t) < 120 && !InStr(t, "`n") {
+        SendText(t)
+        return
+    }
+    saved := ClipboardAll()
+    A_Clipboard := ""
+    A_Clipboard := t
+    if ClipWait(1)
+        Send("^v")
+    Sleep(300)
+    A_Clipboard := saved
+}
+
+PadMedia(s) {
+    switch PadField(s, "what", "play") {
+        case "play": Send("{Media_Play_Pause}")
+        case "next": Send("{Media_Next}")
+        case "prev": Send("{Media_Prev}")
+        case "stop": Send("{Media_Stop}")
+        case "up": Send("{Volume_Up}")
+        case "down": Send("{Volume_Down}")
+        case "mute": Send("{Volume_Mute}")
+        case "set":
+            v := Min(100, Max(0, NumOr(PadField(s, "vol", 50), 50)))
+            SoundSetVolume(v)
+            SoundSetMute(false)
+            PadNotice("Volume " Round(v) "%", 0xE767)
+        case "mic": MicToggle()
+        case "deafen": DeafToggle()
+    }
+}
+
+; Plays an mp3 / wav (Windows' MCI, which also sets its volume). One sound per key: pressed
+; again while it plays, it stops (if "stop" is on) or starts over.
+PadSound(s, id) {
+    path := PadExpand(PadField(s, "path"))
+    if !FileExist(path)
+        throw Error("no file")
+    alias := "hkpad" RegExReplace(id, "\W")
+    if PadField(s, "stop", 1) && PadMci("status " alias " mode") = "playing" {
+        PadMci("close " alias)
+        return
+    }
+    PadMci("close " alias)
+    if PadMci('open "' path '" type mpegvideo alias ' alias) = "ERR"
+        throw Error("can't open")
+    PadMci("setaudio " alias " volume to " Round(Min(100, Max(0, NumOr(PadField(s, "vol", 100), 100))) * 10))
+    PadMci("play " alias)
+}
+
+PadMci(cmd) {
+    buf := Buffer(512, 0)
+    if DllCall("winmm\mciSendStringW", "str", cmd, "ptr", buf, "uint", 256, "ptr", 0)
+        return "ERR"
+    return StrGet(buf)
+}
+
+PadSay(t) {
+    static voice := 0
+    if Trim(t) = ""
+        throw Error("no text")
+    if !voice
+        voice := ComObject("SAPI.SpVoice")
+    voice.Speak(t, 3)                                  ; async, and cuts off what it was saying
+}
+
+PadWindow(s) {
+    w := PadField(s, "what", "switch")
+    if w = "switch" {
+        path := PadExpand(PadField(s, "path"))
+        if path = ""
+            throw Error("no app")
+        if !PadFocusExe(path) {
+            SplitPath(path, , &dir)
+            Run(InStr(path, " ") ? '"' path '"' : path, DirExist(dir) ? dir : "")
+        }
+        return
+    }
+    hw := WinExist("A")
+    if !hw
+        return
+    switch w {
+        case "min": WinMinimize(hw)
+        case "max": WinGetMinMax(hw) = 1 ? WinRestore(hw) : WinMaximize(hw)
+        case "top":
+            WinSetAlwaysOnTop(-1, hw)
+            PadNotice(WinGetExStyle(hw) & 0x8 ? "Kept on top" : "Not on top any more", 0xE718)
+        case "close": WinClose(hw)
+        case "next":
+            n := MonitorGetCount()
+            if n < 2
+                return
+            mx := WinGetMinMax(hw)
+            if mx = 1
+                WinRestore(hw)
+            WinGetPos(&x, &y, &ww, &wh, hw)
+            cur := MonitorFromPt(x + ww // 2, y + wh // 2)
+            nxt := Mod(cur, n) + 1
+            MonitorGetWorkArea(cur, &l1, &t1, &r1, &b1)
+            MonitorGetWorkArea(nxt, &l2, &t2, &r2, &b2)
+            nx := l2 + (x - l1) * (r2 - l2) / Max(1, r1 - l1)
+            ny := t2 + (y - t1) * (b2 - t2) / Max(1, b1 - t1)
+            ww := Min(ww, r2 - l2), wh := Min(wh, b2 - t2)
+            nx := Max(l2, Min(nx, r2 - ww)), ny := Max(t2, Min(ny, b2 - wh))
+            WinMove(Round(nx), Round(ny), ww, wh, hw)
+            if mx = 1
+                WinMaximize(hw)
+    }
+}
+
+; PowerShell's -EncodedCommand: the command as UTF-16 in base 64 (no quoting problems).
+PadB64(str) {
+    bytes := StrLen(str) * 2
+    bin := Buffer(bytes + 2, 0)
+    StrPut(str, bin, StrLen(str) + 1, "UTF-16")
+    size := 0
+    DllCall("crypt32\CryptBinaryToStringW", "ptr", bin, "uint", bytes, "uint", 0x40000001, "ptr", 0, "uint*", &size)
+    out := Buffer(size * 2, 0)
+    DllCall("crypt32\CryptBinaryToStringW", "ptr", bin, "uint", bytes, "uint", 0x40000001, "ptr", out, "uint*", &size)
+    return StrGet(out)
+}
+
+; Num Lock was pressed: say which way the numpad works now, and update the drawn pad.
+PadLockShow() {
+    on := GetKeyState("NumLock", "T")
+    if IsObject(PAD_UI)
+        try PAD_UI.lock.Call()
+    if !cfg.pad.lockNotice
+        return
+    used := false
+    for id, key in cfg.pad.keys
+        if PadKeyUsed(key)
+            used := true
+    if used
+        PadNotice(on ? "Numpad: numbers" : "Numpad: buttons", on ? 0xE8EF : 0xE80A)
+}
+
+; =============================================================================
+;  Settings > Numpad: the drawn numpad and the key editor
+; =============================================================================
+; Left: the numpad, one drawn picture per key (PadKeyDraw): lighter and sunk a little under the
+; mouse, pressed down when clicked; a click (or that real key, while this page is in front)
+; picks the key. Right: the picked key's name, colour, icon and its step lists.
+; Works on a copy of the settings (pad); get() hands it to BuildConfig.
+PadPage(g, src) {
+    global PAD_UI
+    pad := PadClone(src)
+    sel := "", lst := "tap", loading := false
+    for kd in PAD_KEYS()                               ; start on the first key that has a job
+        if sel = "" && pad.keys.Has(kd.id) && PadKeyUsed(pad.keys[kd.id])
+            sel := kd.id
+    if sel = ""
+        sel := "7"
+    pics := Map()
+
+    ; ---- Left: the switch, the pad, the options ----
+    mk := PanelMark(g)
+    SecHeader(g, "x20 y58 w150", "Numpad buttons")
+    en := AddCheck(g, 175, 59, pad.enabled, "", 1, () => (pad.enabled := en.Value, PanelState(pAll, en.Value), ShowSegs()))
+    Muted(g.AddText("x20 y84 w290", "With Num Lock off, the keys are your buttons."))
+    for kd in PAD_KEYS() {
+        x := 20 + (kd.c - 1) * 70, y := 110 + (kd.r - 1) * 70
+        w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
+        pic := g.AddText("x" x " y" y " w" w " h" h " +0xD +0x100", "")
+        pic.GetPos(, , &pw, &ph)
+        pic.px := pw, pic.py := ph, pic.dis := false, pic.kd := kd, pic.pressed := false
+        pic.drawFn := KeyDraw
+        BTN[pic.Hwnd] := pic                           ; lighter and sunk under the mouse (BtnHoverTick)
+        pic.OnEvent("Click", KeyClick)
+        pic.OnEvent("DoubleClick", KeyClick)
+        pics[kd.id] := pic
+    }
+    SetTimer(BtnHoverTick, 40)
+
+    g.AddText("x20 y478 w90", "Hold for")
+    holdVals := [300, 400, 500, 700, 1000]
+    holdSel := 2
+    for i, v in holdVals
+        if v = pad.holdMs
+            holdSel := i
+    holdDd := DropBtn(g, "x110 y472 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
+    holdDd.onPick := (b, *) => (pad.holdMs := holdVals[b.sel], Hint())
+    g.AddText("x20 y512 w90", "At startup")
+    startVals := ["keep", "numbers", "buttons"]
+    startSel := pad.start = "numbers" ? 2 : pad.start = "buttons" ? 3 : 1
+    startDd := DropBtn(g, "x110 y506 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
+    startDd.onPick := (b, *) => (pad.start := startVals[b.sel])
+    noteCb := AddCheck(g, 20, 548, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
+    lockCb := AddCheck(g, 20, 574, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
+    Muted(g.AddText("x20 y606 w290", "Keys with nothing to do keep their normal job."))
+
+    ; ---- Right: the editor ----
+    edSep := g.AddText("x310 y58 w1 h590"), edSep.role := "line"
+    g.SetFont("s10 bold")
+    title := g.AddText("x330 y58 w300", "")
+    g.SetFont("s9 norm")
+    normalTxt := Muted(g.AddText("x330 y84 w500", ""))
+
+    g.AddText("x330 y116 w60", "Name")
+    nameFr := BoxFrame(g, 390, 110, 240, 28)
+    nameEd := g.AddEdit("x400 y114 w220 r1 -E0x200 Limit40", "")
+    FitInFrame(g, nameEd, nameFr, 10)
+    nameEd.OnEvent("Change", NameChanged)
+    colBtn := g.AddText("x640 y110 w190 h28 +0xD +0x100", "")
+    colBtn.GetPos(, , &cpw, &cph)
+    colBtn.px := cpw, colBtn.py := cph, colBtn.dis := false
+    colBtn.drawFn := ColDraw
+    BTN[colBtn.Hwnd] := colBtn
+    colBtn.OnEvent("Click", (*) => AccentPicker(colBtn, PickColour
+        , {title: "Key colour", cur: KeyGet() ? KeyGet().color : "", first: ["No colour", ""]}))
+
+    g.AddText("x330 y152 w60", "Icon")
+    iconNames := []
+    for ic in PAD_ICONS()
+        iconNames.Push(ic[1])
+    iconDd := DropBtn(g, "x390 y146 w240", iconNames, 1)
+    iconDd.onPick := (b, *) => (KeyGet(true).icon := PAD_ICONS()[b.sel][2], RedrawKey(sel))
+
+    segs := []
+    for i, sg in [["tap", "When tapped"], ["hold", "When held"], ["tap2", "Second tap"]] {
+        b := AddBtn(g, "x" (330 + (i - 1) * 128) " y192 w122", sg[2])
+        b.lst := sg[1]
+        b.OnEvent("Click", SegClick)
+        segs.Push(b)
+    }
+    togCb := AddCheck(g, 330, 230, false, "Toggle: every second tap runs the Second tap list", 480, TogChanged)
+
+    stepLv := NewList(g, "x330 y258 w500 h236", ["Step"], "")
+    stepLv.off := false                                ; (true while the page is switched off)
+    stepLv.OnEvent("DoubleClick", (ctrl, row) => (row && !ctrl.off ? EditStep() : 0))
+    addBtn := AddBtn(g, "x330 y504 w110", "Add step...", true)
+    addBtn.OnEvent("Click", AddStepMenu)
+    AddBtn(g, "x+8 w80", "Edit...").OnEvent("Click", (*) => EditStep())
+    AddBtn(g, "x+8 w80", "Delete").OnEvent("Click", (*) => DelStep())
+    AddBtn(g, "x+8 w36", "↑").OnEvent("Click", (*) => MoveStep(-1))
+    AddBtn(g, "x+8 w36", "↓").OnEvent("Click", (*) => MoveStep(1))
+    hintTxt := Muted(g.AddText("x330 y542 w500 h20", ""))
+
+    testBtn := AddBtn(g, "x330 y612 w90", "Test")
+    testBtn.OnEvent("Click", TestClick)
+    copyBtn := AddBtn(g, "x+8 w110", "Copy to...")
+    copyBtn.OnEvent("Click", CopyMenu)
+    AddBtn(g, "x+8 w100", "Clear key").OnEvent("Click", ClearKey)
+    pAll := PanelSince(g, mk)
+
+    PAD_UI := {shown: false, pick: PickFromKeyboard, lock: () => RedrawKey("NumLock")}
+    LoadKey()
+    return {get: () => pad, lv: stepLv, panels: () => (PanelState(pAll, en.Value), ShowSegs()), close: Close}
+
+    ; ---- helpers ----
+    KeyGet(create := false) {
+        if pad.keys.Has(sel)
+            return pad.keys[sel]
+        if !create
+            return 0
+        return pad.keys[sel] := PadNewKey()
+    }
+
+    CurSteps(create := false) {
+        key := KeyGet(create)
+        return key ? key.%lst% : []
+    }
+
+    KeyDraw(b, hot := false) {
+        id := b.kd.id
+        PadKeyDraw(b, hot, id = "NumLock" ? 0 : (pad.keys.Has(id) ? pad.keys[id] : 0), id = sel)
+    }
+
+    RedrawKey(id) {
+        if pics.Has(id)
+            KeyDraw(pics[id], BTN_HOT = pics[id].Hwnd)
+    }
+
+    KeyClick(ctrl, *) {
+        if ctrl.dis
+            return
+        if ctrl.kd.id = "NumLock" {                    ; the Num Lock key switches the real one
+            SetNumLockState(GetKeyState("NumLock", "T") ? "Off" : "On")
+            Press(ctrl)
+            return
+        }
+        Press(ctrl)
+        Pick(ctrl.kd.id)
+    }
+
+    Press(ctrl) {
+        ctrl.pressed := true
+        KeyDraw(ctrl, true)
+        SetTimer(() => (DllCall("IsWindow", "ptr", ctrl.Hwnd) ? (ctrl.pressed := false, KeyDraw(ctrl, BTN_HOT = ctrl.Hwnd)) : 0), -150)
+    }
+
+    PickFromKeyboard(id) {
+        if !pics.Has(id) || !en.Value
+            return
+        Press(pics[id])
+        Pick(id)
+    }
+
+    Pick(id) {
+        if id = sel
+            return
+        old := sel
+        sel := id
+        if lst = "tap2" && !(KeyGet() && KeyGet().toggle)
+            lst := "tap"
+        RedrawKey(old)
+        LoadKey()
+    }
+
+    LoadKey() {
+        loading := true
+        kd := PadKeyDef(sel)
+        key := KeyGet()
+        title.Text := PadKeyTitle(sel)
+        normalTxt.Text := kd.normal = "Nothing" ? "With Num Lock off it normally does nothing." : "With Num Lock off it is normally " kd.normal "."
+        nameEd.Value := key ? key.name : ""
+        isel := 1
+        for i, ic in PAD_ICONS()
+            if key && ic[2] = key.icon
+                isel := i
+        iconDd.sel := isel, iconDd.Text := iconDd.items[isel]
+        togCb.Value := key && key.toggle ? 1 : 0
+        ColDraw(colBtn)
+        loading := false
+        ShowSegs()
+        RedrawKey(sel)
+    }
+
+    ShowSegs() {
+        tog := KeyGet() && KeyGet().toggle
+        for b in segs {
+            b.primary := b.lst = lst
+            if b.lst = "tap2" {
+                b.Enabled := tog && en.Value, b.dis := !(tog && en.Value)
+            }
+            BtnRender(b, false)
+        }
+        Refresh()
+    }
+
+    SegClick(ctrl, *) {
+        lst := ctrl.lst
+        ShowSegs()
+    }
+
+    Refresh(selRow := 0) {
+        stepLv.Delete()
+        for i, s in CurSteps()
+            stepLv.Add(, i ".   " PadStepText(s))
+        if selRow
+            stepLv.Modify(selRow, "Select Focus Vis")
+        Hint()
+        RedrawKey(sel)
+    }
+
+    Hint() {
+        if !CurSteps().Length
+            hintTxt.Text := "Nothing yet. Add step... gives this key a job."
+        else if lst = "tap"
+            hintTxt.Text := "Runs on a quick press, top to bottom." (KeyGet().toggle ? " Every second press runs the Second tap list." : "")
+        else if lst = "hold"
+            hintTxt.Text := "Runs when the key is held for " Round(pad.holdMs / 1000, 1) " s. The tap list then waits for you to let go."
+        else
+            hintTxt.Text := "Runs on every second press, in turn with When tapped."
+    }
+
+    NameChanged(*) {
+        if loading
+            return
+        KeyGet(true).name := Trim(nameEd.Value)
+        RedrawKey(sel)
+    }
+
+    TogChanged(*) {
+        KeyGet(true).toggle := togCb.Value
+        if !togCb.Value && lst = "tap2"
+            lst := "tap"
+        ShowSegs()
+    }
+
+    PickColour(v) {
+        KeyGet(true).color := v
+        ColDraw(colBtn)
+        RedrawKey(sel)
+    }
+
+    ColDraw(b, hot := false) {
+        t := ThemeColors()
+        k := A_ScreenDPI / 96
+        w := b.px / k, h := b.py / k
+        c := KeyGet() ? KeyGet().color : ""
+        cv := Gp_Canvas(b.px, b.py, t.bg, true)
+        fill := b.dis ? (t.HasOwnProp("dis") ? t.dis : t.btn) : hot ? t.btnHot : t.btn
+        if t.HasOwnProp("glass") {
+            bw := Round(cv.k) / cv.k
+            Gp_Round(cv, 0, 0, w, h, 8, t.edge)
+            Gp_Round(cv, bw, bw, w - 2 * bw, h - 2 * bw, 8 - bw, fill)
+        } else
+            Gp_Round(cv, 0, 0, w, h, 8, fill)
+        Gp_Round(cv, 10, h / 2 - 7, 14, 14, 7, t.line)
+        Gp_Round(cv, 11, h / 2 - 6, 12, 12, 6, c != "" ? c : fill)
+        if c = ""                                      ; no colour: a slash through the dot
+            Gp_Line(cv, 13, h / 2 + 4, 21, h / 2 - 4, t.muted, 1.2)
+        Gp_Text(cv, c = "" ? "Colour: none" : "Colour", 32, 0, w - 58, h, b.dis ? t.muted : t.fg, 12, false, 0, 5)
+        Gp_Line(cv, w - 22, h / 2 - 2, w - 18, h / 2 + 2, t.fg, 1.5)
+        Gp_Line(cv, w - 18, h / 2 + 2, w - 14, h / 2 - 2, t.fg, 1.5)
+        SetBitmap(b, Gp_Done(cv))
+    }
+
+    AddStepMenu(*) {
+        items := []
+        for kd in PAD_KINDS()
+            items.Push({text: kd[2], fn: AddKind.Bind(kd[1])})
+        rc := Buffer(16)
+        DllCall("GetWindowRect", "ptr", addBtn.Hwnd, "ptr", rc)
+        PopMenu(addBtn, items, NumGet(rc, 0, "int"), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+    }
+
+    AddKind(kind, *) {
+        s := PadStepDialog(g, kind)
+        if !s
+            return
+        steps := CurSteps(true)
+        row := stepLv.GetNext()
+        if row && row < steps.Length {                 ; after the picked step
+            steps.InsertAt(row + 1, s)
+            Refresh(row + 1)
+        } else {
+            steps.Push(s)
+            Refresh(steps.Length)
+        }
+    }
+
+    EditStep() {
+        row := stepLv.GetNext()
+        steps := CurSteps()
+        if !row || row > steps.Length
+            return
+        s := PadStepDialog(g, steps[row].k, steps[row])
+        if !s
+            return
+        steps[row] := s
+        Refresh(row)
+    }
+
+    DelStep() {
+        row := stepLv.GetNext()
+        steps := CurSteps()
+        if !row || row > steps.Length
+            return
+        steps.RemoveAt(row)
+        Refresh(Min(row, steps.Length))
+    }
+
+    MoveStep(dir) {
+        row := stepLv.GetNext()
+        steps := CurSteps()
+        to := row + dir
+        if !row || to < 1 || to > steps.Length
+            return
+        s := steps.RemoveAt(row)
+        steps.InsertAt(to, s)
+        Refresh(to)
+    }
+
+    TestClick(*) {
+        steps := CurSteps()
+        if !steps.Length
+            return
+        key := KeyGet()
+        ; Runs a copy, so editing meanwhile changes nothing; the steps go to the settings window.
+        PadStart("test", PadKeyClone({tap: steps}).tap, "Test: " PadKeyLabel(sel, key), PadKeyGlyph(key, steps), true)
+    }
+
+    CopyMenu(*) {
+        key := KeyGet()
+        if !PadKeyUsed(key) && !(key && key.name != "")
+            return
+        items := []
+        for kd in PAD_KEYS() {
+            if kd.id = "NumLock" || kd.id = sel
+                continue
+            other := pad.keys.Has(kd.id) ? pad.keys[kd.id] : 0
+            items.Push({text: PadKeyTitle(kd.id) (PadKeyUsed(other) ? "  (replaces " PadKeyLabel(kd.id, other) ")" : ""), fn: CopyTo.Bind(kd.id)})
+        }
+        rc := Buffer(16)                               ; below the button (PopMenu keeps it on the screen)
+        DllCall("GetWindowRect", "ptr", copyBtn.Hwnd, "ptr", rc)
+        PopMenu(copyBtn, items, NumGet(rc, 0, "int"), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+    }
+
+    CopyTo(id, *) {
+        pad.keys[id] := PadKeyClone(KeyGet())
+        RedrawKey(id)
+        Press(pics[id])
+    }
+
+    ClearKey(*) {
+        if !pad.keys.Has(sel)
+            return
+        pad.keys.Delete(sel)
+        if lst = "tap2"
+            lst := "tap"
+        LoadKey()
+    }
+
+    Close() {
+        global PAD_UI
+        PAD_UI := 0
+    }
+}
+
+; One key of the drawn numpad. A keycap: a darker side below the face; under the mouse the face
+; takes some of the accent colour and sinks 2 px, pressed it sinks all the way (the side is gone).
+; key: its settings (0 = nothing to do); sel: the key being edited (accent ring).
+PadKeyDraw(b, hot, key, sel) {
+    t := ThemeColors()
+    k := A_ScreenDPI / 96
+    w := b.px / k, h := b.py / k
+    D := 5                                             ; the side's height
+    isLock := b.kd.id = "NumLock"
+    used := PadKeyUsed(key)
+    base := key && key.color != "" ? key.color : t.btn
+    if b.dis
+        base := t.HasOwnProp("dis") ? t.dis : t.btn
+    face := hot && !b.dis ? MixHex(base, AccentHex(), 0.28) : base
+    if hot && !b.dis && key && key.color != ""
+        face := MixHex(base, t.dark ? "FFFFFF" : "000000", 0.12)
+    side := MixHex(base, "000000", t.dark ? 0.5 : 0.22)
+    sink := b.pressed ? D : hot && !b.dis ? 2 : 0
+    fh := h - D, fy := sink
+    custom := key && key.color != "" && !b.dis
+    fg := b.dis ? t.muted : custom ? (Luma(face) > 0.6 ? "1B1B1B" : "FFFFFF") : t.fg
+    sub := b.dis ? t.muted : custom ? fg : t.muted
+    cv := Gp_Canvas(b.px, b.py, t.bg, true)
+    Gp_Round(cv, 0, D, w, fh, 10, side)                 ; the side, showing below the face
+    if sel && !b.dis {                                  ; the key being edited: an accent ring
+        rw := Round(2 * cv.k) / cv.k
+        Gp_Round(cv, 0, fy, w, fh, 10, AccentHex())
+        Gp_Round(cv, rw, fy + rw, w - 2 * rw, fh - 2 * rw, 10 - rw, face)
+    } else if t.HasOwnProp("glass") {
+        bw := Round(cv.k) / cv.k
+        Gp_Round(cv, 0, fy, w, fh, 10, t.edge)
+        Gp_Round(cv, bw, fy + bw, w - 2 * bw, fh - 2 * bw, 10 - bw, face)
+    } else
+        Gp_Round(cv, 0, fy, w, fh, 10, face)
+    if isLock {                                         ; a light: on = numbers, off = buttons
+        on := GetKeyState("NumLock", "T")
+        Gp_Text(cv, "Num Lock", 4, fy + 4, w - 8, 18, fg, 10, true, 1, 5)
+        Gp_Round(cv, w / 2 - 5, fy + 26, 10, 10, 5, on ? "3CCB6B" : MixHex(base, "000000", 0.3))
+        Gp_Text(cv, on ? "Numbers" : "Buttons", 2, fy + fh - 20, w - 4, 16, sub, 9.5, false, 1, 5)
+    } else if used || (key && key.name != "") {
+        Gp_Text(cv, b.kd.cap, 7, fy + 3, 40, 16, sub, 9.5, true, 0, 5)
+        if key.hold.Length                              ; a dot: something on hold too
+            Gp_Round(cv, w - 12, fy + 7, 5, 5, 2.5, sub)
+        cy := fy + (fh - 18) / 2 - 1
+        Gp_Text(cv, Chr(PadKeyGlyph(key)), 0, cy - 10, w, 24, fg, 17, false, 1, 4, MicIconFont())
+        Gp_Text(cv, PadKeyLabel(b.kd.id, key), 3, fy + fh - 20, w - 6, 16, fg, 9.5, false, 1, 5)
+    } else {                                            ; nothing to do: the number, and its normal job
+        Gp_Text(cv, b.kd.cap, 0, fy + 2, w, fh - 18, b.dis ? t.muted : t.fg, b.kd.cap = "Enter" ? 12 : 18, false, 1, 5)
+        Gp_Text(cv, b.kd.normal, 2, fy + fh - 20, w - 4, 16, t.muted, 9, false, 1, 5)
+    }
+    SetBitmap(b, Gp_Done(cv))
+}
+
+; Adds or edits one step: a small dialog built from the kind's fields (PadFields).
+; Returns the step, or "" when cancelled.
+PadStepDialog(owner, kind, s := 0) {
+    res := {val: ""}
+    name := PadKindName(kind)
+    d := Gui("+Owner" owner.Hwnd " +ToolWindow", name)
+    d.SetFont("s9", "Segoe UI")
+    rows := [], ctl := Map(), sbs := []
+    y := 12
+    for fd in PadFields(kind) {
+        v := s && s.HasOwnProp(fd.f) ? s.%fd.f% : fd.def
+        row := {fd: fd, ctrls: []}
+        if fd.type != "check"
+            row.ctrls.Push(d.AddText("x12 y" (y + 6) " w140", fd.label))
+        switch fd.type {
+            case "line", "num", "path":
+                fr := BoxFrame(d, 160, y, 300, 28)
+                e := d.AddEdit("x170 y" (y + 4) " w280 r1 -E0x200", v)
+                FitInFrame(d, e, fr, 10)
+                row.ctrls.Push(fr, e), ctl[fd.f] := e
+                y += 34
+                if fd.type = "path" {
+                    b1 := AddBtn(d, "x160 y" y " w96", "Browse...")
+                    b1.OnEvent("Click", Browse.Bind(e, fd.mode))
+                    row.ctrls.Push(b1)
+                    if fd.mode = "any" {
+                        b2 := AddBtn(d, "x+6 w96", "Folder...")
+                        b2.OnEvent("Click", BrowseDir.Bind(e))
+                        row.ctrls.Push(b2)
+                    }
+                    if fd.mode = "any" || fd.mode = "exe" {
+                        b3 := AddBtn(d, "x+6 w96", "Open app...")
+                        b3.OnEvent("Click", RunningPick.Bind(e, b3))
+                        row.ctrls.Push(b3)
+                    }
+                    y += 34
+                }
+            case "multi":
+                fr := BoxFrame(d, 160, y, 300, fd.h)
+                e := d.AddEdit("x168 y" (y + 6) " w284 h" (fd.h - 12) " Multi WantReturn VScroll -E0x200", StrReplace(v, "`n", "`r`n"))
+                sb := ScrollOverlay(d, e, true)
+                FitInFrame(d, e, fr, 8, 6)
+                row.ctrls.Push(fr, e, sb), ctl[fd.f] := e, sbs.Push(sb)
+                y += fd.h + 6
+            case "drop":
+                dsel := 1
+                for i, dv in fd.vals
+                    if dv = v
+                        dsel := i
+                b := DropBtn(d, "x160 y" y " w300", fd.items, dsel)
+                b.onPick := (*) => Whens()
+                row.ctrls.Push(b), ctl[fd.f] := b
+                y += 34
+            case "check":
+                cb := AddCheck(d, 160, y + 4, v, fd.label, 300)
+                row.ctrls.Push(cb, cb.lbl), ctl[fd.f] := cb
+                y += 30
+            case "keys":
+                kb := KeyBox(d, "x160 y" y " w272", v)
+                row.ctrls.Push(kb, kb.clr), ctl[fd.f] := kb
+                y += 34
+        }
+        if fd.HasOwnProp("note") {
+            n := Muted(d.AddText("x160 y" (y - 2) " w300", fd.note))
+            row.ctrls.Push(n)
+            y += 22
+        }
+        rows.Push(row)
+    }
+    y += 8
+    AddBtn(d, "x12 y" y " w80", "OK", true).OnEvent("Click", OkClick)
+    AddBtn(d, "x+8 w80", "Cancel").OnEvent("Click", (*) => EndModal(d, owner))
+    d.OnEvent("Escape", (*) => EndModal(d, owner))
+    d.OnEvent("Close", (*) => EndModal(d, owner))
+    hw := d.Hwnd
+    TitleBar(d, name)
+    ApplyTheme(d)
+    Whens()
+    owner.Opt("+Disabled")
+    ShowTitled(d)
+    for sb in sbs
+        ScrollPlace(sb)
+    Whens()
+    WinWaitClose(hw)
+    owner.Opt("-Disabled")
+    WinActivate(owner.Hwnd)
+    return res.val
+
+    ; Fields that only matter for one choice of a drop-down are shown only then.
+    Whens() {
+        for row in rows {
+            if !row.fd.HasOwnProp("when")
+                continue
+            dd := ctl[row.fd.when[1]]
+            dfd := 0
+            for r2 in rows
+                if r2.fd.f = row.fd.when[1]
+                    dfd := r2.fd
+            on := dfd && dfd.vals[dd.sel] = row.fd.when[2]
+            for c in row.ctrls
+                try c.Visible := on
+        }
+    }
+
+    Browse(e, mode, *) {
+        d.Opt("+OwnDialogs")
+        start := e.Value != "" ? e.Value : (mode = "sound" ? A_WinDir "\Media" : A_ProgramFiles)
+        filter := mode = "sound" ? "Sounds (*.mp3; *.wav; *.wma; *.m4a)" : mode = "exe" ? "Programs (*.exe)" : ""
+        p := FileSelect(3, start, mode = "sound" ? "Choose a sound" : "Choose a file or app", filter)
+        if p != ""
+            e.Value := p
+    }
+
+    BrowseDir(e, *) {
+        d.Opt("+OwnDialogs")
+        p := DirSelect("*" (DirExist(e.Value) ? e.Value : A_MyDocuments), 3, "Choose a folder")
+        if p != ""
+            e.Value := p
+    }
+
+    ; The apps that have a window open, with their full paths.
+    RunningPick(e, anchor, *) {
+        items := []
+        seen := Map()
+        seen.CaseSense := false
+        me := DllCall("GetCurrentProcessId")
+        for whw in WinGetList() {
+            try {
+                if WinGetPID(whw) = me || WinGetTitle(whw) = "" || !(WinGetStyle(whw) & 0x10000000)
+                    continue
+                p := WinGetProcessPath(whw)
+                SplitPath(p, &exe)
+                if seen.Has(p) || exe = "explorer.exe" || exe = "ApplicationFrameHost.exe" || exe = "TextInputHost.exe"
+                    continue
+                seen[p] := true
+                items.Push({text: RegExReplace(exe, "i)\.exe$"), fn: SetPath.Bind(e, p)})
+            }
+        }
+        if !items.Length
+            return
+        rc := Buffer(16)
+        DllCall("GetWindowRect", "ptr", anchor.Hwnd, "ptr", rc)
+        PopMenu(anchor, items, NumGet(rc, 0, "int"), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+    }
+
+    SetPath(e, p, *) {
+        e.Value := p
+    }
+
+    OkClick(*) {
+        out := {k: kind}
+        for row in rows {
+            fd := row.fd, c := ctl[fd.f]
+            switch fd.type {
+                case "line", "path": out.%fd.f% := Trim(c.Value)
+                case "multi": out.%fd.f% := StrReplace(c.Value, "`r`n", "`n")
+                case "num":
+                    v := Trim(c.Value)
+                    if !IsNumber(v) || v < 0 {
+                        MsgBox(fd.label ": please type a number.", name, "Icon! Owner" hw)
+                        return
+                    }
+                    out.%fd.f% := Number(v)
+                case "drop": out.%fd.f% := fd.vals[c.sel]
+                case "check": out.%fd.f% := c.Value ? 1 : 0
+                case "keys": out.%fd.f% := KeyBoxValue(c)
+            }
+        }
+        if (msg := PadStepProblem(out)) != "" {
+            MsgBox(msg, name, "Icon! Owner" hw)
+            return
+        }
+        res.val := out
+        EndModal(d, owner)
+    }
+}
+
+; What is missing in a step, or "".
+PadStepProblem(s) {
+    switch s.k {
+        case "web": return PadUrls(s.urls).Length ? "" : "Please type at least one link."
+        case "app": return s.path != "" ? "" : "Please choose an app, a file or a folder."
+        case "keys": return s.keys != "" ? "" : "Please click the box and press the keys."
+        case "text", "say": return Trim(s.text) != "" ? "" : "Please type the text."
+        case "sound": return s.path != "" ? (s.vol <= 100 ? "" : "The volume goes up to 100.") : "Please choose a sound file."
+        case "media": return s.what != "set" || s.vol <= 100 ? "" : "The volume goes up to 100."
+        case "window": return s.what != "switch" || s.path != "" ? "" : "Please choose the app to switch to."
+        case "cmd": return Trim(s.line) != "" ? "" : "Please type the command."
+        case "wait": return s.sec > 0 && s.sec <= 600 ? "" : "Wait between 0.1 and 600 seconds."
+    }
+    return ""
+}
+
+PadAnyUsed() {
+    for id, key in cfg.pad.keys
+        if PadKeyUsed(key)
+            return true
+    return false
 }
 
 ; =============================================================================
@@ -1936,7 +3465,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Scrolling", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Numpad", "Scrolling", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -2073,7 +3602,11 @@ ShowSettings(*) {
     pSide := PanelSince(g, mk)
     EndPage(3)
 
-    ; ---- Page 4: fast scroll ----------------------------------------------------
+    ; ---- Page 4: numpad buttons (see PadPage) -----------------------------------
+    padPg := PadPage(g, u.pad)
+    EndPage(4)
+
+    ; ---- Page 5: fast scroll ----------------------------------------------------
     mk := PanelMark(g)
     fsEn := AddCheck(g, 20, 58, u.fs.enabled, "Fast scroll  (Shift + wheel)", 360, () => PanelState(pFast, fsEn.Value))
     SecHeader(g, "x20 y102 w400", "Speed")
@@ -2098,9 +3631,9 @@ ShowSettings(*) {
     ; right edge when the window is made wider.
     fsH := AddCheck(g, 460, 58, u.fs.hscroll, "Side scroll  (Ctrl + Shift + wheel)", 340)
     Anchor(fsH, "x"), Anchor(fsH.lbl, "x")
-    EndPage(4)
+    EndPage(5)
 
-    ; ---- Page 5: general --------------------------------------------------------
+    ; ---- Page 6: general --------------------------------------------------------
     SecHeader(g, "x20 y58 w400", "Look")
     themeCards := []
     for i, tc in [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]]
@@ -2161,7 +3694,7 @@ ShowSettings(*) {
     for rcol in PanelSince(g, rightMk)
         Anchor(rcol, "x")
     EggAdd(g)                                            ; (a surprise in the gap when the window is wide)
-    EndPage(5)
+    EndPage(6)
 
     ; ---- Bottom buttons (all pages) ---------------------------------------------
     sep2 := Anchor(g.AddText("x10 y664 w830 h1"), "wy"), sep2.role := "line"
@@ -2227,6 +3760,7 @@ ShowSettings(*) {
         FitList(lv, [160])
         FitList(sideLv, [150, 110, 120])
         FitList(exLv, [])
+        FitList(padPg.lv, [])
         SendMessage(0x0B, 1, 0, gg)                     ; WM_SETREDRAW on
         DllCall("RedrawWindow", "ptr", gg.Hwnd, "ptr", 0, "ptr", 0, "uint", 0x185)   ; repaint everything
     }
@@ -2278,6 +3812,8 @@ ShowSettings(*) {
 
     ShowPage(n, *) {
         curPage := n
+        if IsObject(PAD_UI)                             ; numpad keys pick keys while page 4 is in front
+            PAD_UI.shown := n = 4
         for i, list in pages
             for ctrl in list
                 if i != n
@@ -2375,6 +3911,7 @@ ShowSettings(*) {
     Panels() {
         PanelState(pShift, shiftEn.Value), PanelState(pMedia, capsEn.Value), PanelState(pWin, winEn.Value), PanelState(pMic, micEn.Value)
         PanelState(pSide, sideEn.Value), PanelState(pFast, fsEn.Value)
+        padPg.panels.Call()
     }
 
     Retheme() {
@@ -2560,6 +4097,7 @@ ShowSettings(*) {
         c.fs.glideRelease := Min(100, Max(0, NumOr(fsRel.Value, 3)))
         c.fs.hscroll      := fsH.Value
         c.fs.canvas := excl
+        c.pad := padPg.get.Call()
         return c
     }
 
@@ -2588,6 +4126,7 @@ ShowSettings(*) {
         SetTimer(SliderGlideTick, 0), SLIDERS.Clear(), SLIDER_OF.Clear()
         SettingsGui := 0
         GUIDE.hwnd := 0
+        padPg.close.Call()
         g.Destroy()
         ShowTrayNotice()
     }
@@ -2607,6 +4146,7 @@ ConfigSig(c) {
     s .= "`nfs" c.fs.enabled "|" c.fs.hscroll "|" Round(c.fs.boost) "|" Round(c.fs.max) "|" Round(c.fs.glideHeld) "|" Round(c.fs.glideRelease)
     for e in c.fs.canvas
         s .= "|" e
+    s .= "`npad" PadSig(c.pad)
     return s
 }
 
@@ -2653,6 +4193,18 @@ ShortcutGuide(g) {
         Tip(c, "🔊", tn " + wheel", PrettyKeys(cfg.caps.wheelUp) " / " PrettyKeys(cfg.caps.wheelDown))
         Tip(c, "⏯️", tn " + middle click", PrettyKeys(cfg.caps.mButton))
         Tip(c, "⏭️", tn " + side buttons", PrettyKeys(cfg.caps.xButton2) " / " PrettyKeys(cfg.caps.xButton1))
+    }
+    if cfg.pad.enabled && PadAnyUsed() {
+        Header(c, "Numpad  (Num Lock off)")
+        for kd in PAD_KEYS() {
+            if kd.id = "NumLock" || !cfg.pad.keys.Has(kd.id) || !PadKeyUsed(pk := cfg.pad.keys[kd.id])
+                continue
+            if pk.tap.Length
+                Tip(c, Chr(PadKeyGlyph(pk, pk.tap)), PadKeyTitle(kd.id), PadKeyLabel(kd.id, pk), MicIconFont())
+            if pk.hold.Length
+                Tip(c, Chr(PadKeyGlyph(pk, pk.hold)), "Hold " PadKeyTitle(kd.id)
+                    , pk.name != "" ? pk.name " (hold)" : PadStepText(pk.hold[1]), MicIconFont())
+        }
     }
     Header(c, "Text shortcuts")
     for snip in cfg.snippets    ; one line each: "@@   your.email@mail.com"
@@ -3262,7 +4814,8 @@ AccentButtonDraw(b, hot := false) {
 
 ; The swatch picker: a pop-up under the accent button (like our menus) with the palette, then
 ; "Windows accent" and "Custom colour..." (Windows' colour dialog, any colour).
-AccentPicker(anchor, onPick) {   ; (not "btn": names ignore case, and BTN is our buttons map)
+; opts (another colour than the accent, e.g. a numpad key's): {title, cur, first: [label, value]}.
+AccentPicker(anchor, onPick, opts := 0) {   ; (not "btn": names ignore case, and BTN is our buttons map)
     k := A_ScreenDPI / 96
     owner := DllCall("GetAncestor", "ptr", anchor.Hwnd, "uint", 2, "ptr")       ; GA_ROOT
     m := Gui("-Caption +ToolWindow +AlwaysOnTop +Owner" owner (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
@@ -3271,13 +4824,15 @@ AccentPicker(anchor, onPick) {   ; (not "btn": names ignore case, and BTN is our
     POPUPS[mh] := 1
     cols := ACCENT_HUES().Length, S := 22, G := 6, PAD := 14
     W := PAD * 2 + cols * (S + G) - G
-    Muted(m.AddText("x" PAD " y12 w" (W - 2 * PAD) " h18", "Accent colour"))
+    cur := opts ? opts.cur : cfg.accent
+    first := opts ? opts.first : ["Windows accent", "windows"]
+    Muted(m.AddText("x" PAD " y12 w" (W - 2 * PAD) " h18", opts ? opts.title : "Accent colour"))
     pal := AccentPalette()
     Loop pal.Length {
         n := A_Index - 1
         sw := m.AddText("x" (PAD + Mod(n, cols) * (S + G)) " y" (38 + (n // cols) * (S + G)) " w" S " h" S " +0xD +0x100", "")
         sw.GetPos(, , &sx, &sy)
-        sw.px := sx, sw.py := sy, sw.dis := false, sw.col := pal[A_Index][1]
+        sw.px := sx, sw.py := sy, sw.dis := false, sw.col := pal[A_Index][1], sw.cur := cur
         sw.drawFn := SwatchDraw
         BTN[sw.Hwnd] := sw                                      ; ring under the mouse
         sw.OnEvent("Click", SwatchClick)
@@ -3287,8 +4842,12 @@ AccentPicker(anchor, onPick) {   ; (not "btn": names ignore case, and BTN is our
     sp := m.AddText("x" PAD " y" y " w" (W - 2 * PAD) " h1"), sp.role := "line"
     y += 12
     bw := (W - 2 * PAD - 8) // 2
-    isCustom := cfg.accent != "windows" && AccentName() = "Custom"
-    AddBtn(m, "x" PAD " y" y " w" bw, "Windows accent", cfg.accent = "windows").OnEvent("Click", (*) => Pick("windows"))
+    inPal := false
+    for pp in pal
+        if pp[1] = cur
+            inPal := true
+    isCustom := cur != first[2] && !inPal
+    AddBtn(m, "x" PAD " y" y " w" bw, first[1], cur = first[2]).OnEvent("Click", (*) => Pick(first[2]))
     AddBtn(m, "x" (PAD + bw + 8) " y" y " w" bw, "Custom colour...", isCustom).OnEvent("Click", Custom)
     H := y + 28 + PAD
     m.OnEvent("Escape", (*) => Close())
@@ -3343,7 +4902,7 @@ SwatchDraw(b, hot := false) {
     t := ThemeColors()
     k := A_ScreenDPI / 96
     w := b.px / k, h := b.py / k, cx := w / 2, cy := h / 2
-    sel := cfg.accent = b.col
+    sel := (b.HasOwnProp("cur") ? b.cur : cfg.accent) = b.col
     cv := Gp_Canvas(b.px, b.py, t.bg, true)
     if sel || hot
         Gp_Round(cv, 0, 0, w, h, w / 2, sel ? t.fg : t.muted)

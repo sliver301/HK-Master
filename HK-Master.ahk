@@ -4389,16 +4389,16 @@ ShortcutGuide(g) {
 
     c := col[2]
     rightMk := PanelMark(sg)                           ; the right column follows the right edge (PlaceGuide)
+    if cfg.pad.enabled && PadAnyUsed() {
+        Header(c, "Numpad  (Num Lock off)")
+        PadGuideGrid(sg, c)
+    }
     if cfg.caps.enabled {
         Header(c, "Media Control")
         tn := TriggerName(cfg.caps.trigger)
         Tip(c, "🔊", tn " + wheel", PrettyKeys(cfg.caps.wheelUp) " / " PrettyKeys(cfg.caps.wheelDown))
         Tip(c, "⏯️", tn " + middle click", PrettyKeys(cfg.caps.mButton))
         Tip(c, "⏭️", tn " + side buttons", PrettyKeys(cfg.caps.xButton2) " / " PrettyKeys(cfg.caps.xButton1))
-    }
-    if cfg.pad.enabled && PadAnyUsed() {
-        Header(c, "Numpad  (Num Lock off)")
-        PadGuideGrid(sg, c)
     }
     Header(c, "Text shortcuts")
     for snip in cfg.snippets    ; one line each: "@@   your.email@mail.com"

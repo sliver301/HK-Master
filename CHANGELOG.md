@@ -10,10 +10,11 @@
 - **Close an app, file or folder** is a step of its own: it closes that app's windows, that folder's Explorer window or tab, or the window with that file. Put it on a toggle key's second press to open with one press and close with the next.
 - **Volume up / down** steps can keep going while the key is held (on by default; the key's hold list is then not used).
 - A small notice names the button that ran, and another says "Numpad: buttons" or "Numpad: numbers" when Num Lock is pressed (both can be turned off). Num Lock can also be set to numbers or buttons every time the app starts. Volume, media and microphone keys show no second notice (Windows or the app already shows one).
+- When Num Lock switches, the keyboard's lights do a quick wave: all off, then on one by one, left to right when the buttons turn on and right to left when they turn off, then back to how they were. It only changes the lights, never the locks (can be turned off).
 - The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page shows the numpad buttons that are set up as a small numpad (above Media Control, square keys like the Numpad page): each key with what a press and a hold do; resting the mouse on a key whose text is cut short (or that has several steps) shows all of it.
 
 **Changed**
-- The microphone, deafen and numpad notices now use the app's own colours, with the icon in the accent colour, and sit a little higher so they never cover Windows' own volume pop-up. Pressing again quickly changes the words in place instead of making the notice flicker.
+- The microphone, deafen and numpad notices now match the app: frosted glass when glass is on (the theme's own colours otherwise), the icon on an accent tile, a bit bigger, as wide as the words, and a quick fade in and out. They sit a little higher so they never cover Windows' own volume pop-up, and pressing again quickly changes the words in place instead of making the notice flicker.
 
 ## 2.2.4
 

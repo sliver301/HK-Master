@@ -601,50 +601,118 @@ MicIconFont() {
     return name
 }
 
-; A small notice near the bottom of the screen, like Windows 11's own: the microphone icon
-; (E720; E7F6 headphones for deafen; crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
-; 1.5 s, or replaced by the next one.
+; A small notice near the bottom of the screen: the icon on a soft accent tile (E720
+; microphone; E7F6 headphones for deafen; crossed out when off) and the words. In the app's own
+; look: frosted glass when glass is on (the same acrylic as Settings; it doesn't need the focus),
+; solid otherwise, with the thin outline and round corners. As wide as its words. It fades in
+; quickly, stays 1.5 s after the last one and fades out. Doesn't take the focus or the mouse.
+; One window is kept and redrawn in place, so pressing again quickly only changes the words
+; (no flicker). It sits above Windows' own volume / media flyout, never on top of it.
 MicOsd(off, text, glyph := 0xE720) {
-    static osd := 0, pic := 0, gen := 0
-    ; The app's own solid colours (glass can't be used on a window that never takes the focus)
-    ; and its accent colour for the icon. One window is kept and redrawn in place, so pressing
-    ; again quickly only changes the words (no flicker); it goes 1.5 s after the last one.
-    dk := IsDarkTheme()
-    bg := dk ? "202020" : "F9F9F9", fg := dk ? "F3F4F8" : "1B1B1B", edge := dk ? "3C3C3C" : "D5D5D5"
+    static osd := 0, pic := 0, gen := 0, alpha := 0, look := "", W := 0
+    static H := 68, TILE := 44, FONT := 15
+    t := ThemeColors()
+    glass := t.HasOwnProp("glass")
+    dk := t.dark
+    bg := glass ? "000000" : t.bg                   ; glass: black is clear glass (PicDrawItem fills it)
+    fg := t.fg
+    edge := t.HasOwnProp("edge") ? t.edge : t.line
     acc := AccentHex()
     if dk && Luma(acc) < 0.35                       ; a deep accent on dark: lighter, so it shows
         acc := MixHex(acc, "FFFFFF", 0.35)
-    chip := MixHex(bg, acc, dk ? 0.20 : 0.13)
+    chip := glass ? MixHex(dk ? "1E1F27" : "F7F7F9", acc, dk ? 0.30 : 0.16) : MixHex(bg, acc, dk ? 0.20 : 0.13)
     k := A_ScreenDPI / 96
-    W := 300, H := 60
-    fresh := !(osd && DllCall("IsWindow", "ptr", osd.Hwnd))
+    ; As wide as the words: tile, gaps, text, right margin (min 200, max 520).
+    nw := Max(200, Min(520, Ceil(16 + TILE + 14 + Gp_TextWidth(text, FONT) + 22)))
+    now := dk "|" glass "|" acc
+    fresh := !(osd && DllCall("IsWindow", "ptr", osd.Hwnd)) || now != look
+    resized := !fresh && nw != W                    ; shown, other words: resize in place (no flicker)
+    if resized {
+        W := nw
+        pic.Move(, , Round(W * k))                  ; (control sizes are real pixels)
+    }
     if fresh {
+        try osd.Destroy()
+        W := nw, look := now
         osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
         osd.MarginX := 0, osd.MarginY := 0
+        osd.BackColor := bg
         pic := osd.AddText("x0 y0 w" W " h" H " +0xD", "")
-    }
-    osd.BackColor := bg
-    pic.GetPos(, , &pw, &ph)
-    cv := Gp_Canvas(pw, ph, bg, true)
-    Gp_Rect(cv, 0, 0, W, H, bg)                     ; solid: drawn pictures otherwise sit on the window colour
-    Gp_Round(cv, 12, 12, 36, 36, 10, chip)          ; the icon on a soft accent tile, like the app's keys
-    Gp_Text(cv, Chr(glyph), 12, 12, 36, 36, acc, 17, false, 1, 4, MicIconFont())
-    if off {                                        ; crossed out: a gap in the tile colour, then the line
-        Gp_Line(cv, 20, 20, 40, 40, chip, 5)
-        Gp_Line(cv, 20, 20, 40, 40, acc, 2)
-    }
-    Gp_Text(cv, text, 62, 0, W - 74, H, fg, 14, false, 0, 4)
-    SetBitmap(pic, Gp_Done(cv))
-    if fresh {
+        if glass                                    ; the app's frosted glass (acrylic on 11, blur on 10)
+            SetAccent(osd.Hwnd, VerCompare(A_OSVersion, "10.0.22000") >= 0 ? 4 : 3, 2, GlassTint())
         try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 33, "int*", 2, "int", 4)   ; Windows 11: round corners
         e := Integer("0x" edge)
         try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 34, "uint*", ((e & 0xFF) << 16) | (e & 0xFF00) | (e >> 16), "int", 4)   ; its thin border
+        try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 3, "int*", 1, "int", 4)    ; no Windows show/hide animation (we fade)
+        alpha := 0
+        WinSetTransparent(0, osd)
+    }
+    pic.GetPos(, , &pw, &ph)
+    cv := Gp_Canvas(pw, ph, bg, true)
+    if !glass
+        Gp_Rect(cv, 0, 0, W, H, bg)                 ; solid: drawn pictures otherwise sit on the window colour
+    ty := (H - TILE) / 2
+    Gp_Round(cv, 16, ty, TILE, TILE, 11, chip)      ; the icon on a soft accent tile, like the app's keys
+    Gp_Text(cv, Chr(glyph), 16, ty, TILE, TILE, acc, 20, false, 1, 4, MicIconFont())
+    if off {                                        ; crossed out: a gap in the tile colour, then the line
+        Gp_Line(cv, 16 + 10, ty + 10, 16 + TILE - 10, ty + TILE - 10, chip, 5)
+        Gp_Line(cv, 16 + 10, ty + 10, 16 + TILE - 10, ty + TILE - 10, acc, 2)
+    }
+    Gp_Text(cv, text, 16 + TILE + 14, 0, W - (16 + TILE + 14) - 16, H, fg, FONT, false, 0, glass ? 4 : 5)
+    SetBitmap(pic, Gp_Done(cv))
+    if fresh || resized {
         MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
-        ; Above Windows' own volume / media flyout (bottom centre), never on top of it.
         osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 150 * k) " w" W " h" H)
     }
     me := ++gen
-    SetTimer(() => (gen = me && osd ? (osd.Destroy(), osd := 0) : 0), -1500)
+    SetTimer(Fade.Bind(me, 255, 120), -1)                         ; in (or stay in)
+    SetTimer(() => (gen = me ? Fade(me, 0, 180) : 0), -1500)     ; out, 1.5 s after the last one
+
+    ; Steps the window's see-through level to `to` over `ms` (vsync-paced), then destroys it
+    ; when it has faded out. A newer notice (gen) stops an older fade.
+    Fade(id, to, ms) {
+        from := alpha, t0 := A_TickCount
+        if from = to
+            return
+        loop {
+            if gen != id || !osd
+                return
+            f := Min(1, (A_TickCount - t0) / ms)
+            f := f * f * (3 - 2 * f)                                 ; smoothstep
+            alpha := Round(from + (to - from) * f)
+            try WinSetTransparent(alpha, osd)
+            if f >= 1
+                break
+            DllCall("dwmapi\DwmFlush")
+        }
+        if to = 0 && gen = id {
+            try osd.Destroy()
+            osd := 0
+        }
+    }
+}
+
+; Width of a line of text in Segoe UI (unscaled pixels, like the Gp_ sizes).
+Gp_TextWidth(text, px, bold := false, family := "Segoe UI") {
+    Gp_Start()
+    k := A_ScreenDPI / 96
+    bmp := 0, gr := 0, fam := 0, font := 0, fmt := 0
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", 1, "int", 1, "int", 0, "int", 0x26200A, "ptr", 0, "ptr*", &bmp)
+    DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bmp, "ptr*", &gr)
+    DllCall("gdiplus\GdipSetTextRenderingHint", "ptr", gr, "int", 4)
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "str", family, "ptr", 0, "ptr*", &fam)
+    DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", px * k, "int", bold ? 1 : 0, "int", 2, "ptr*", &font)
+    DllCall("gdiplus\GdipCreateStringFormat", "int", 0x1000, "int", 0, "ptr*", &fmt)   ; no wrapping
+    lay := Buffer(16, 0), NumPut("float", 0, "float", 0, "float", 4000, "float", 400, lay)
+    box := Buffer(16, 0)
+    DllCall("gdiplus\GdipMeasureString", "ptr", gr, "str", text, "int", -1, "ptr", font, "ptr", lay, "ptr", fmt, "ptr", box, "ptr", 0, "ptr", 0)
+    w := NumGet(box, 8, "float") / k
+    DllCall("gdiplus\GdipDeleteStringFormat", "ptr", fmt)
+    DllCall("gdiplus\GdipDeleteFont", "ptr", font)
+    DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+    DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr)
+    DllCall("gdiplus\GdipDisposeImage", "ptr", bmp)
+    return w
 }
 
 ; The volume control (IAudioEndpointVolume) of every working microphone; the default one first.
@@ -1911,7 +1979,7 @@ PadKeyUsed(key) => key && (key.tap.Length || key.hold.Length || (key.toggle && k
 PadKeyClone(key) => PadKeyFix(PadParse(PadJson(key)))
 
 PadClone(p) {
-    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, start: p.start, holdMs: p.holdMs, keys: Map()}
+    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
         c.keys[id] := PadKeyClone(key)
     return c
@@ -1922,6 +1990,7 @@ PadLoad() {
     p.enabled := Rd("Numpad", "Enabled", 1) = 1
     p.notice := Rd("Numpad", "Notice", 1) = 1
     p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
+    p.leds := Rd("Numpad", "Leds", 1) = 1
     p.start := Rd("Numpad", "Start", "keep")
     if p.start != "numbers" && p.start != "buttons"
         p.start := "keep"
@@ -1959,6 +2028,7 @@ PadSave(p) {
     IniWrite(p.enabled ? 1 : 0, INI, "Numpad", "Enabled")
     IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
     IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
+    IniWrite(p.leds ? 1 : 0, INI, "Numpad", "Leds")
     IniWrite(p.start, INI, "Numpad", "Start")
     IniWrite(Round(p.holdMs), INI, "Numpad", "HoldMs")
     for id, key in p.keys
@@ -1967,7 +2037,7 @@ PadSave(p) {
 }
 
 PadSig(p) {
-    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.start "|" Round(p.holdMs)
+    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
     for id, key in p.keys
         if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
             s .= "`n" id "=" PadJson(key)
@@ -2827,14 +2897,57 @@ PadLockShow() {
     on := GetKeyState("NumLock", "T")
     if IsObject(PAD_UI)
         try PAD_UI.lock.Call()
-    if !cfg.pad.lockNotice
-        return
     used := false
     for id, key in cfg.pad.keys
         if PadKeyUsed(key)
             used := true
-    if used
+    if !used
+        return
+    if cfg.pad.lockNotice
         PadNotice(on ? "Numpad: numbers" : "Numpad: buttons", on ? 0xE8EF : 0xE80A)
+    if cfg.pad.leds
+        PadLedWave(!on)
+}
+
+; The keyboard's lights as a little wave: all off, then on one by one (left to right when the
+; buttons turn on, right to left when they turn off), then back to what the locks really are.
+; A newer wave stops an older one. Only the lights change, never the lock states.
+PadLedWave(buttons) {
+    static gen := 0
+    me := ++gen
+    ; Lights left to right on most keyboards: Num Lock (2), Caps Lock (4), Scroll Lock (1)
+    frames := buttons ? [0, 2, 6, 7] : [0, 1, 5, 7]
+    for m in frames {
+        if gen != me
+            return
+        PadLeds(m)
+        Sleep(90)
+    }
+    if gen = me
+        PadLeds((GetKeyState("NumLock", "T") ? 2 : 0) | (GetKeyState("CapsLock", "T") ? 4 : 0)
+            | (GetKeyState("ScrollLock", "T") ? 1 : 0))
+}
+
+; Sets the keyboard lights (Scroll 1, Num 2, Caps 4) on every keyboard, without changing the
+; locks (IOCTL_KEYBOARD_SET_INDICATORS). Quietly does nothing where Windows doesn't allow it.
+PadLeds(mask) {
+    static devs := 0
+    if !devs {
+        devs := []
+        loop 4 {
+            name := "HkKbd" (A_Index - 1)
+            if !DllCall("DefineDosDevice", "uint", 1, "str", name, "str", "\Device\KeyboardClass" (A_Index - 1))
+                continue
+            h := DllCall("CreateFile", "str", "\\.\" name, "uint", 0, "uint", 3, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
+            DllCall("DefineDosDevice", "uint", 3, "str", name, "str", "\Device\KeyboardClass" (A_Index - 1))
+            if h != -1 && h != 0
+                devs.Push(h)
+        }
+    }
+    buf := Buffer(4, 0)
+    NumPut("ushort", 0, "ushort", mask, buf)
+    for h in devs
+        DllCall("DeviceIoControl", "ptr", h, "uint", 0xB0008, "ptr", buf, "uint", 4, "ptr", 0, "uint", 0, "uint*", 0, "ptr", 0)
 }
 
 ; =============================================================================
@@ -2889,7 +3002,8 @@ PadPage(g, src) {
     startDd.onPick := (b, *) => (pad.start := startVals[b.sel])
     noteCb := AddCheck(g, 20, 548, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
     lockCb := AddCheck(g, 20, 574, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
-    Muted(g.AddText("x20 y606 w290", "Keys with nothing to do keep their normal job."))
+    ledCb := AddCheck(g, 20, 600, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
+    Muted(g.AddText("x20 y632 w290", "Keys with nothing to do keep their normal job."))
 
     ; ---- Right: the editor ----
     edSep := g.AddText("x310 y58 w1 h590"), edSep.role := "line"

@@ -3459,7 +3459,7 @@ PadGuideCellDraw(b, hot := false) {
     else {                                         ; nothing set: just an outline, so set keys stand out (light too)
         bw := Round(cv.k) / cv.k
         Gp_Round(cv, 0, 0, w, h, 8, t.line)
-        Gp_Round(cv, bw, bw, w - 2 * bw, h - 2 * bw, 8 - bw, t.HasOwnProp("key") ? t.key : t.bg)
+        Gp_Round(cv, bw, bw, w - 2 * bw, h - 2 * bw, 8 - bw, t.field)
     }
     try GUIDE_TIPS.Delete(b.Hwnd)
     if id = "NumLock" {

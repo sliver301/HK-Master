@@ -12,7 +12,7 @@
 - **Volume up / down** steps can keep going while the key is held (on by default; the key's hold list is then not used).
 - A small notice names the button that ran, and another says "Numpad: buttons" or "Numpad: numbers" when Num Lock is pressed (both can be turned off). Num Lock can also be set to numbers or buttons every time the app starts. Volume, media and microphone keys show no second notice (Windows or the app already shows one).
 - When Num Lock switches, the keyboard's lights do a quick wave: all off, then on one by one, left to right when the buttons turn on and right to left when they turn off, then back to how they were. It only changes the lights, never the locks (can be turned off).
-- The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page shows the numpad buttons that are set up as a small numpad (above Media Control, square keys like the Numpad page): each key with what a press and a hold do; resting the mouse on a key whose text is cut short (or that has several steps) shows all of it.
+- The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page shows the numpad buttons that are set up as a small numpad (Media Control moves to the top of the left column, square keys like the Numpad page): each key with what a press and a hold do; resting the mouse on a key whose text is cut short (or that has several steps) shows all of it.
 
 **Changed**
 - Close finds a folder however its path is written (for example %TEMP%, which Windows may store in a short form).

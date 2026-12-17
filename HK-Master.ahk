@@ -4585,6 +4585,13 @@ ShortcutGuide(g) {
     sg.MarginX := 0, sg.MarginY := 0
     col := [{x: 15, y: 12}, {x: 415, y: 12}]
     c := col[1]
+    if cfg.caps.enabled {
+        Header(c, "Media Control")
+        tn := TriggerName(cfg.caps.trigger)
+        Tip(c, "🔊", tn " + wheel", PrettyKeys(cfg.caps.wheelUp) " / " PrettyKeys(cfg.caps.wheelDown))
+        Tip(c, "⏯️", tn " + middle click", PrettyKeys(cfg.caps.mButton))
+        Tip(c, "⏭️", tn " + side buttons", PrettyKeys(cfg.caps.xButton2) " / " PrettyKeys(cfg.caps.xButton1))
+    }
     if cfg.side.enabled {
         Header(c, "Mouse side buttons")
         Tip(c, "🖱️", "Back button", "Undo")
@@ -4617,13 +4624,6 @@ ShortcutGuide(g) {
     if cfg.pad.enabled && PadAnyUsed() {
         Header(c, "Numpad  (Num Lock off)")
         PadGuideGrid(sg, c)
-    }
-    if cfg.caps.enabled {
-        Header(c, "Media Control")
-        tn := TriggerName(cfg.caps.trigger)
-        Tip(c, "🔊", tn " + wheel", PrettyKeys(cfg.caps.wheelUp) " / " PrettyKeys(cfg.caps.wheelDown))
-        Tip(c, "⏯️", tn " + middle click", PrettyKeys(cfg.caps.mButton))
-        Tip(c, "⏭️", tn " + side buttons", PrettyKeys(cfg.caps.xButton2) " / " PrettyKeys(cfg.caps.xButton1))
     }
     Header(c, "Text shortcuts")
     for snip in cfg.snippets    ; one line each: "@@   your.email@mail.com"

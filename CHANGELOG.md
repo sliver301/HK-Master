@@ -15,7 +15,8 @@
 - The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page shows the numpad buttons that are set up as a small numpad (Media Control moves to the top of the left column, square keys like the Numpad page): each key with what a press and a hold do; resting the mouse on a key whose text is cut short (or that has several steps) shows all of it.
 
 **Changed**
-- Close finds a folder however its path is written (for example %TEMP%, which Windows may store in a short form).
+- Open and Close recognise a folder that is already open however its path is written: a mapped drive (S:\...) and its network share (\\server\share\...) count as the same folder, and so do short forms like %TEMP%.
+- Fixed an occasional "The control is destroyed" error when a notice was fading out just as a new one appeared.
 - Drop-down menus are as wide as their longest item, so no words are cut off.
 - The microphone, deafen and numpad notices now match the app: frosted glass when glass is on (the theme's own colours otherwise), the icon on an accent tile, a bit bigger, as wide as the words, and a quick fade in and out. They sit a little higher so they never cover Windows' own volume pop-up, and pressing again quickly changes the words in place instead of making the notice flicker.
 

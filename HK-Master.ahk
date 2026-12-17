@@ -611,6 +611,9 @@ MicIconFont() {
 MicOsd(off, text, glyph := 0xE720) {
     static osd := 0, pic := 0, gen := 0, alpha := 0, look := "", W := 0
     static H := 68, TILE := 44, FONT := 15
+    wasCritical := A_IsCritical
+    Critical                                        ; a fade-out timer must not destroy it mid-draw
+    me := ++gen                                     ; (and any fade-out that is waiting stops now)
     t := ThemeColors()
     glass := t.HasOwnProp("glass")
     dk := t.dark
@@ -664,9 +667,9 @@ MicOsd(off, text, glyph := 0xE720) {
         MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
         osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 150 * k) " w" W " h" H)
     }
-    me := ++gen
     SetTimer(Fade.Bind(me, 255, 120), -1)                         ; in (or stay in)
     SetTimer(() => (gen = me ? Fade(me, 0, 180) : 0), -1500)     ; out, 1.5 s after the last one
+    Critical(wasCritical)                                        ; the caller's thread goes on as before
 
     ; Steps the window's see-through level to `to` over `ms` (vsync-paced), then destroys it
     ; when it has faded out. A newer notice (gen) stops an older fade.
@@ -685,6 +688,7 @@ MicOsd(off, text, glyph := 0xE720) {
                 break
             DllCall("dwmapi\DwmFlush")
         }
+        Critical                                                     ; no new notice between check and destroy
         if to = 0 && gen = id {
             try osd.Destroy()
             osd := 0
@@ -2675,13 +2679,20 @@ PadAgain(s) {
 }
 
 ; A folder or file path in its full, long form (C:\Users\ENG-KA~1\.. -> C:\Users\Eng-Karim Osama\..),
-; so two spellings of the same place compare equal. Unchanged if Windows can't resolve it.
+; so two spellings of the same place compare equal. A mapped network drive becomes its share
+; (S:\x -> \\server\share\x): Explorer shows folders opened through S: by their share path.
+; Unchanged if Windows can't resolve it.
 PadLongPath(p) {
     buf := Buffer(4096 * 2)
     if DllCall("GetFullPathNameW", "str", p, "uint", 4096, "ptr", buf, "ptr", 0, "uint")
         p := StrGet(buf)
     if DllCall("GetLongPathNameW", "str", p, "ptr", buf, "uint", 4096, "uint")
         p := StrGet(buf)
+    if RegExMatch(p, "^([A-Za-z]:)(.*)$", &m) {
+        n := 4096
+        if DllCall("mpr\WNetGetConnectionW", "str", m[1], "ptr", buf, "uint*", &n, "uint") = 0
+            p := RTrim(StrGet(buf), "\") m[2]
+    }
     return RTrim(p, "\")
 }
 
@@ -5991,7 +6002,11 @@ AddBtn(win, opts, text, primary := false) {
 ; Show a bitmap in one of our drawn pictures (an owner-drawn text control, SS_OWNERDRAW) and
 ; free the one it showed before. It is painted at once by PicDrawItem.
 SetBitmap(ctrl, hbm) {
-    h := ctrl.Hwnd
+    try h := ctrl.Hwnd
+    catch {                                         ; its window closed meanwhile: just free the picture
+        DllCall("DeleteObject", "ptr", hbm)
+        return
+    }
     if PICBMP.Has(h)
         DllCall("DeleteObject", "ptr", PICBMP[h])
     PICBMP[h] := hbm

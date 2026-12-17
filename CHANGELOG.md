@@ -9,7 +9,6 @@
 - New **Numpad** tab in Settings with a drawn numpad: keys light up and sink a little under the mouse and press down when clicked; clicking one (or pressing that real key while the tab is in front) opens it in the editor, with its name, colour, icon and steps. **Test** runs it at once; **Copy to...** copies it to another key.
 - An "open" step for an app, folder or file can **close it when pressed again** (the default): one key opens a folder, the next press closes that folder (only that Explorer window or tab). It can instead bring the open one to the front, or open another one.
 - A small notice names the button that ran, and another says "Numpad: buttons" or "Numpad: numbers" when Num Lock is pressed (both can be turned off). Num Lock can also be set to numbers or buttons every time the app starts. Volume, media and microphone keys show no second notice (Windows or the app already shows one).
-
 - The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page lists the numpad buttons that are set up.
 
 **Changed**

@@ -3211,7 +3211,9 @@ PadPage(g, src) {
             BtnRender(b, false)
         }
         ok := en.Value && cm != "tap2"
-        togCb.Enabled := ok, togCb.lbl.Enabled := ok
+        togCb.Enabled := ok                            ; greyed by colour: a disabled label is drawn etched
+        tc := ThemeColors()
+        togCb.lbl.SetFont("c" (ok ? tc.fg : tc.dark ? "5C5F6B" : "B4B4B4"))
     }
 
     SegClick(ctrl, *) {
@@ -6991,7 +6993,7 @@ AddCheck(win, x, y, checked, label, w := 400, onChange := 0) {
     cb := win.AddCheckbox("x" x " y" (y + 1) " w16 h16 Checked" (checked ? 1 : 0))
     CHECKS[cb.Hwnd] := 1                                ; drawn by us (CheckDraw), in the accent colour
     lbl := win.AddText("x" (x + 22) " y" y " w" w, label)
-    lbl.OnEvent("Click", (*) => (cb.Value := !cb.Value, onChange ? onChange() : 0))
+    lbl.OnEvent("Click", (*) => (cb.Enabled ? (cb.Value := !cb.Value, onChange ? onChange() : 0) : 0))   ; not while greyed
     if onChange
         cb.OnEvent("Click", (*) => onChange())
     cb.lbl := lbl                                       ; so callers can grey the label out

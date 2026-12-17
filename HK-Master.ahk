@@ -2803,8 +2803,8 @@ PadPage(g, src) {
     stepLv := NewList(g, "x330 y258 w500 h236", ["Step"], "")
     stepLv.off := false                                ; (true while the page is switched off)
     stepLv.OnEvent("DoubleClick", (ctrl, row) => (row && !ctrl.off ? EditStep() : 0))
-    addBtn := AddBtn(g, "x330 y504 w110", "Add step...", true)
-    addBtn.OnEvent("Click", AddStepMenu)
+    stepAdd := AddBtn(g, "x330 y504 w110", "Add step...", true)
+    stepAdd.OnEvent("Click", AddStepMenu)
     AddBtn(g, "x+8 w80", "Edit...").OnEvent("Click", (*) => EditStep())
     AddBtn(g, "x+8 w80", "Delete").OnEvent("Click", (*) => DelStep())
     AddBtn(g, "x+8 w36", "↑").OnEvent("Click", (*) => MoveStep(-1))
@@ -2987,8 +2987,8 @@ PadPage(g, src) {
         for kd in PAD_KINDS()
             items.Push({text: kd[2], fn: AddKind.Bind(kd[1])})
         rc := Buffer(16)
-        DllCall("GetWindowRect", "ptr", addBtn.Hwnd, "ptr", rc)
-        PopMenu(addBtn, items, NumGet(rc, 0, "int"), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+        DllCall("GetWindowRect", "ptr", stepAdd.Hwnd, "ptr", rc)
+        PopMenu(stepAdd, items, NumGet(rc, 0, "int"), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
     }
 
     AddKind(kind, *) {

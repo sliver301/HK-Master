@@ -3124,7 +3124,7 @@ PadKeyDraw(b, hot, key, sel) {
         Gp_Round(cv, w / 2 - 5, fy + 26, 10, 10, 5, on ? "3CCB6B" : MixHex(base, "000000", 0.3))
         Gp_Text(cv, on ? "Numbers" : "Buttons", 2, fy + fh - 20, w - 4, 16, sub, 9.5, false, 1, 5)
     } else if used || (key && key.name != "") {
-        Gp_Text(cv, b.kd.cap, 7, fy + 3, 40, 16, sub, 9.5, true, 0, 5)
+        Gp_Text(cv, b.kd.cap, 7, fy + 3, 40, 16, sub, b.kd.cap = "." ? 16 : 9.5, true, 0, 5)   ; (a lone dot needs to be bigger to be seen)
         if key.hold.Length                              ; a dot: something on hold too
             Gp_Round(cv, w - 12, fy + 7, 5, 5, 2.5, sub)
         cy := fy + (fh - 18) / 2 - 1

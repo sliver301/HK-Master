@@ -1978,6 +1978,36 @@ PadKeyUsed(key) => key && (key.tap.Length || key.hold.Length || (key.toggle && k
 
 PadKeyClone(key) => PadKeyFix(PadParse(PadJson(key)))
 
+; An "Open" step on the tap list set to close again ("tap2": the next press, "hold": holding the
+; key). That takes the key's Second tap / When held. "" when none is.
+PadCloseMode(key) {
+    if !key
+        return ""
+    for s in key.tap
+        if s.k = "app" && (m := PadField(s, "closeBy", "")) != ""
+            return m
+    return ""
+}
+
+; The windows of everything the key opens and closes again (empty when none is open).
+PadClosable(key) {
+    out := []
+    for s in key.tap
+        if s.k = "app" && PadField(s, "closeBy", "") != "" && (path := PadExpand(PadField(s, "path"))) != ""
+            for w in PadOpenWindows(path)
+                out.Push(w)
+    return out
+}
+
+PadCloseKey(id, key) {
+    if !(open := PadClosable(key)).Length
+        return false
+    if cfg.pad.notice
+        PadNotice("Close: " PadKeyLabel(id, key), 0xE8BB)
+    PadCloseWindows(open)
+    return true
+}
+
 PadClone(p) {
     c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
@@ -2230,7 +2260,7 @@ PadDown(id, *) {
         SetTimer(PadRepeatTick.Bind(id, st, rs), -350)
         return
     }
-    if !key.hold.Length {                                   ; nothing on hold: run at once
+    if !key.hold.Length && PadCloseMode(key) != "hold" {    ; nothing on hold: run at once
         st.held := true
         PadTap(id, key)
         return
@@ -2260,6 +2290,10 @@ PadHoldCheck(id, st) {
         return
     st.held := true
     key := cfg.pad.keys[id]
+    if PadCloseMode(key) = "hold" {                         ; holding closes what the key opened
+        PadCloseKey(id, key)
+        return
+    }
     PadStart(id, key.hold, PadKeyLabel(id, key) " (hold)", PadKeyGlyph(key, key.hold))
 }
 
@@ -2275,6 +2309,11 @@ PadUp(id, *) {
 ; A tap: the tap list; on a toggle key, every second tap runs the second list.
 PadTap(id, key) {
     steps := key.tap
+    if PadCloseMode(key) = "tap2" {                         ; open: this press closes it
+        if !PadCloseKey(id, key)
+            PadStart(id, steps, PadKeyLabel(id, key), PadKeyGlyph(key, steps))
+        return
+    }
     if key.toggle && key.tap2.Length {
         second := PAD_TOG.Has(id) && PAD_TOG[id]
         PAD_TOG[id] := !second
@@ -2367,7 +2406,10 @@ PadFields(kind) {
                     , items: ["Normal", "Minimised", "Maximised"], vals: ["normal", "min", "max"]}
                 , {f: "again", type: "drop", label: "If it's already open", def: "front"
                     , items: ["Bring it to the front", "Open another one"], vals: ["front", "new"]}
-                , {f: "admin", type: "check", label: "Run as administrator", def: 0}]
+                , {f: "admin", type: "check", label: "Run as administrator", def: 0}
+                , {f: "closeBy", type: "drop", label: "Close it again by", def: ""
+                    , items: ["Not closing it (just open)", "Pressing the key again", "Holding the key"], vals: ["", "tap2", "hold"]
+                    , note: "This takes the key's Second tap or When held."}]
         case "close":
             return [{f: "path", type: "path", label: "App, file or folder", def: "", mode: "any"
                 , note: "Closes that app's windows, that folder's Explorer window or tab, or the window with that file."}]
@@ -2440,6 +2482,7 @@ PadStepText(s) {
             return "Open " host (urls.Length > 1 ? " + " (urls.Length - 1) " more" : "")
         case "app":
             return "Open " PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
+                . (PadField(s, "closeBy", "") = "tap2" ? ", press again to close" : PadField(s, "closeBy", "") = "hold" ? ", hold to close" : "")
         case "close":
             return "Close " PadFileName(PadField(s, "path"))
         case "keys":
@@ -3142,16 +3185,21 @@ PadPage(g, src) {
         RedrawKey(sel)
     }
 
-    ShowSegs() {
-        tog := KeyGet() && KeyGet().toggle
+    ShowSegs() => Refresh()
+
+    SegStates() {
+        cm := PadCloseMode(KeyGet())                   ; an Open step closing again takes a list
+        tog := KeyGet() && KeyGet().toggle && cm != "tap2"
+        if (lst = "tap2" && !tog) || (lst = "hold" && cm = "hold")
+            lst := "tap"
         for b in segs {
             b.primary := b.lst = lst
-            if b.lst = "tap2" {
-                b.Enabled := tog && en.Value, b.dis := !(tog && en.Value)
-            }
+            ok := en.Value && (b.lst = "tap2" ? tog : b.lst = "hold" ? cm != "hold" : true)
+            b.Enabled := ok, b.dis := !ok
             BtnRender(b, false)
         }
-        Refresh()
+        ok := en.Value && cm != "tap2"
+        togCb.Enabled := ok, togCb.lbl.Enabled := ok
     }
 
     SegClick(ctrl, *) {
@@ -3160,6 +3208,7 @@ PadPage(g, src) {
     }
 
     Refresh(selRow := 0) {
+        SegStates()                                    ; (an Open step may now take a list)
         stepLv.Delete()
         for i, s in CurSteps()
             stepLv.Add(, i ".   " PadStepText(s))
@@ -3172,6 +3221,8 @@ PadPage(g, src) {
     Hint() {
         if !CurSteps().Length
             hintTxt.Text := "Nothing yet. Add step... gives this key a job."
+        else if lst = "tap" && (cm := PadCloseMode(KeyGet())) != ""
+            hintTxt.Text := "Runs on a quick press. " (cm = "tap2" ? "Pressing again closes what it opened." : "Holding the key closes what it opened.")
         else if lst = "tap"
             hintTxt.Text := "Runs on a quick press, top to bottom." (KeyGet().toggle ? " Every second press runs the Second tap list." : "")
         else if lst = "hold"
@@ -3625,21 +3676,26 @@ PadGuideCellDraw(b, hot := false) {
         oy := (h - 92) / 2
         Gp_Text(cv, b.kd.cap, 8, 4, 40, 18, sub, b.kd.cap = "." ? 15 : 10, true, 0, 5)
         press := key.tap.Length ? (key.name != "" ? key.name : PadStepText(key.tap[1])) : ""
-        hold := key.hold.Length ? PadStepText(key.hold[1]) : ""
+        cm := PadCloseMode(key)
+        hold := cm = "hold" ? "Close it" : key.hold.Length ? PadStepText(key.hold[1]) : ""
         Gp_Text(cv, Chr(PadKeyGlyph(key)), 0, oy + 18, w, 28, fg, 19, false, 1, 4, MicIconFont())
         if press != ""
             Gp_Text(cv, press, 5, oy + 50, w - 10, 16, fg, 10.5, false, 1, 5)
         if hold != ""
             Gp_Text(cv, "Hold: " hold, 5, oy + (press != "" ? 68 : 50), w - 10, 16, sub, 9.5, false, 1, 5)
         ; Everything, for the tooltip: shown when the key's text is cut short or there is more to it.
-        more := key.tap.Length > 1 || key.hold.Length > 1 || (key.toggle && key.tap2.Length)
+        tog := key.toggle && key.tap2.Length && cm != "tap2"
+        more := key.tap.Length > 1 || (cm != "hold" && key.hold.Length > 1) || tog
         long := StrLen(press) * 6.2 > w - 10 || StrLen("Hold: " hold) * 5.6 > w - 10
         if more || long {
             full := PadKeyTitle(id) (key.name != "" ? ": " key.name : "")
-            full .= PadGuideList(key.toggle && key.tap2.Length ? "Press (1st, 3rd...)" : "Press", key.tap)
-            if key.toggle && key.tap2.Length
+            full .= PadGuideList(tog ? "Press (1st, 3rd...)" : "Press", key.tap)
+            if tog
                 full .= PadGuideList("Press (2nd, 4th...)", key.tap2)
-            full .= PadGuideList("Hold", key.hold)
+            if cm = "hold"
+                full .= "`nHold: closes what it opened"
+            else
+                full .= PadGuideList("Hold", key.hold)
             GUIDE_TIPS[b.Hwnd] := full
         }
     }
@@ -6543,7 +6599,7 @@ DropBtnMenu(b, *) {
         items.Push({text: name, fn: DropBtnPick.Bind(b, i), check: i = b.sel})
     rc := Buffer(16)                                           ; opens below the drop-down, at its right end
     DllCall("GetWindowRect", "ptr", b.Hwnd, "ptr", rc)
-    PopMenu(b, items, NumGet(rc, 8, "int") - Round(176 * A_ScreenDPI / 96), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+    PopMenu(b, items, NumGet(rc, 8, "int") - Round(PopMenuW(items) * A_ScreenDPI / 96), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
 }
 
 ; A menu in the app's own style (Windows' menus can't be rounded or coloured to match): a small
@@ -6556,7 +6612,7 @@ PopMenu(ctrl, items, x, y) {
     m.MarginX := 0, m.MarginY := 0
     mh := m.Hwnd                                                ; kept: m.Hwnd can't be read once it's closed
     POPUPS[mh] := 1
-    W := 176, iy := 6
+    W := PopMenuW(items), iy := 6
     for it in items {
         if !IsObject(it) {                                      ; "-": a thin line
             sp := m.AddText("x12 y" (iy + 3) " w" (W - 24) " h1"), sp.role := "line"
@@ -6603,6 +6659,15 @@ PopMenu(ctrl, items, x, y) {
         try POPUPS.Delete(mh)
         try m.Destroy()
     }
+}
+
+; A menu's width: 176, or wider so the longest item isn't cut short (at most 480).
+PopMenuW(items) {
+    W := 176
+    for it in items
+        if IsObject(it)
+            W := Max(W, Ceil(Gp_TextWidth(it.text, 12)) + 30 + 12 + 16)
+    return Min(W, 480)
 }
 
 ; The monitor number at a screen point (for MonitorGetWorkArea).
@@ -7589,7 +7654,7 @@ KeyBoxMenu(b, *) {
     items.Push({text: "(none)", fn: KeyBoxSetter(b, ""), check: cur = ""})
     rc := Buffer(16)                                           ; below the box, at its right end (by the ×)
     DllCall("GetWindowRect", "ptr", b.Hwnd, "ptr", rc)
-    PopMenu(b, items, NumGet(rc, 8, "int") - Round(176 * A_ScreenDPI / 96), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
+    PopMenu(b, items, NumGet(rc, 8, "int") - Round(PopMenuW(items) * A_ScreenDPI / 96), NumGet(rc, 12, "int") + Round(4 * A_ScreenDPI / 96))
 }
 
 KeyBoxSetter(b, keys) => (*) => SetKeyBox(b, keys)

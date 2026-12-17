@@ -8,12 +8,14 @@
 - Each key has a **tap** list and a **hold** list (hold time adjustable), and can be a **toggle** that runs a second list on every second press. Esc, or the same key again, stops a list that is still waiting.
 - New **Numpad** tab in Settings with a drawn numpad: keys light up and sink a little under the mouse and press down when clicked; clicking one (or pressing that real key while the tab is in front) opens it in the editor, with its name, colour, icon and steps. **Test** runs it at once; **Copy to...** copies it to another key.
 - **Close an app, file or folder** is a step of its own: it closes that app's windows, that folder's Explorer window or tab, or the window with that file. Put it on a toggle key's second press to open with one press and close with the next.
+- An **Open an app, file or folder** step can close it again by itself: choose "Pressing the key again" (a press closes it if it's open, else opens it) or "Holding the key". The key's Second tap or When held list is then greyed out, since that press is taken.
 - **Volume up / down** steps can keep going while the key is held (on by default; the key's hold list is then not used).
 - A small notice names the button that ran, and another says "Numpad: buttons" or "Numpad: numbers" when Num Lock is pressed (both can be turned off). Num Lock can also be set to numbers or buttons every time the app starts. Volume, media and microphone keys show no second notice (Windows or the app already shows one).
 - When Num Lock switches, the keyboard's lights do a quick wave: all off, then on one by one, left to right when the buttons turn on and right to left when they turn off, then back to how they were. It only changes the lights, never the locks (can be turned off).
 - The first time it runs, the numpad starts with a few examples to change or clear: media on 7 8 9 and 4 5 6, and Settings on /. The Shortcuts page shows the numpad buttons that are set up as a small numpad (above Media Control, square keys like the Numpad page): each key with what a press and a hold do; resting the mouse on a key whose text is cut short (or that has several steps) shows all of it.
 
 **Changed**
+- Drop-down menus are as wide as their longest item, so no words are cut off.
 - The microphone, deafen and numpad notices now match the app: frosted glass when glass is on (the theme's own colours otherwise), the icon on an accent tile, a bit bigger, as wide as the words, and a quick fade in and out. They sit a little higher so they never cover Windows' own volume pop-up, and pressing again quickly changes the words in place instead of making the notice flicker.
 
 ## 2.2.4

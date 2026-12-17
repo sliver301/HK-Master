@@ -157,6 +157,7 @@ global PAD_DOWN := Map()     ; key id -> {held, last} while the key is down
 global PAD_TOG := Map()      ; toggle keys: id -> true when the next tap runs the second list
 global PAD_RUN := Map()      ; id -> run number of a list with waits still running (pressing again stops it)
 global PAD_GEN := 0
+global GUIDE_TIPS := Map()   ; Shortcuts page: numpad cell hwnd -> its full text, shown as a tooltip on hover
 global PAD_UI := 0           ; the Numpad settings page while it is open: {shown, pick(id), lock()}
 ; Remote desktop / VM windows: a scroll message sent to them never reaches the remote PC
 ; (they only forward real input), so Shift + wheel is passed through untouched. Run the
@@ -3422,6 +3423,105 @@ PadStepProblem(s) {
     return ""
 }
 
+; ---- The numpad on the Shortcuts page -----------------------------------------------
+; A small drawn numpad in the guide's column: each key shows its icon, number, what a press
+; does and what holding it does. Text that doesn't fit ends with "..."; hovering such a key
+; (or one with several steps) shows everything in a tooltip (PadGuideTipTick).
+PadGuideGrid(sg, c) {
+    CW := 92, CH := 58, G := 4
+    for kd in PAD_KEYS() {
+        x := c.x + (kd.c - 1) * (CW + G), y := c.y + (kd.r - 1) * (CH + G)
+        w := kd.cw * CW + (kd.cw - 1) * G, h := kd.rh * CH + (kd.rh - 1) * G
+        pic := sg.AddText("x" x " y" y " w" w " h" h " +0xD +0x100", "")
+        pic.GetPos(, , &pw, &ph)
+        pic.px := pw, pic.py := ph, pic.kd := kd, pic.dis := false
+        pic.drawFn := PadGuideCellDraw
+        PadGuideCellDraw(pic)
+    }
+    c.y += 5 * (CH + G) + 8
+    SetTimer(PadGuideTipTick, 100)
+}
+
+PadGuideCellDraw(b, hot := false) {
+    t := ThemeColors()
+    k := A_ScreenDPI / 96
+    w := b.px / k, h := b.py / k
+    id := b.kd.id
+    key := id != "NumLock" && cfg.pad.keys.Has(id) ? cfg.pad.keys[id] : 0
+    used := PadKeyUsed(key)
+    custom := used && key.color != ""
+    fill := custom ? key.color : used ? t.btn : MixHex(t.btn, t.dark ? "000000" : "FFFFFF", 0.45)
+    fg := custom ? (Luma(fill) > 0.6 ? "1B1B1B" : "FFFFFF") : t.fg
+    sub := custom ? fg : t.muted
+    cv := Gp_Canvas(b.px, b.py, t.bg, true)
+    Gp_Round(cv, 0, 0, w, h, 8, fill)
+    try GUIDE_TIPS.Delete(b.Hwnd)
+    if id = "NumLock" {
+        Gp_Text(cv, "Num Lock", 0, 8, w, 18, t.muted, 10, true, 1, 5)
+        Gp_Text(cv, "off: buttons", 0, 28, w, 18, t.muted, 9.5, false, 1, 5)
+    } else if !used {
+        Gp_Text(cv, b.kd.cap, 0, 0, w, h, t.muted, b.kd.cap = "Enter" ? 11 : 14, false, 1, 5)
+    } else {
+        Gp_Text(cv, Chr(PadKeyGlyph(key)), 7, 4, 18, 18, fg, 12, false, 0, 4, MicIconFont())
+        Gp_Text(cv, b.kd.cap, 27, 4, w - 33, 18, sub, b.kd.cap = "." ? 15 : 10, true, 0, 5)
+        press := key.tap.Length ? (key.name != "" ? key.name : PadStepText(key.tap[1])) : ""
+        hold := key.hold.Length ? PadStepText(key.hold[1]) : ""
+        if press != ""
+            Gp_Text(cv, press, 7, 22, w - 12, 16, fg, 10.5, false, 0, 5)
+        if hold != ""
+            Gp_Text(cv, "Hold: " hold, 7, press != "" ? 38 : 22, w - 12, 16, sub, 9.5, false, 0, 5)
+        ; Everything, for the tooltip: shown when the key's text is cut short or there is more to it.
+        more := key.tap.Length > 1 || key.hold.Length > 1 || (key.toggle && key.tap2.Length)
+        long := StrLen(press) * 6.2 > w - 12 || StrLen("Hold: " hold) * 5.6 > w - 12
+        if more || long {
+            full := PadKeyTitle(id) (key.name != "" ? ": " key.name : "")
+            full .= PadGuideList(key.toggle && key.tap2.Length ? "Press (1st, 3rd...)" : "Press", key.tap)
+            if key.toggle && key.tap2.Length
+                full .= PadGuideList("Press (2nd, 4th...)", key.tap2)
+            full .= PadGuideList("Hold", key.hold)
+            GUIDE_TIPS[b.Hwnd] := full
+        }
+    }
+    SetBitmap(b, Gp_Done(cv))
+}
+
+PadGuideList(title, steps) {
+    if !steps.Length
+        return ""
+    if steps.Length = 1
+        return "`n" title ": " PadStepText(steps[1])
+    out := "`n" title ":"
+    for i, st in steps
+        out .= "`n    " i ". " PadStepText(st)
+    return out
+}
+
+; The Shortcuts page's tooltips: after the mouse rests 0.4 s on a numpad key that has one.
+PadGuideTipTick() {
+    static cur := 0, since := 0, shown := false
+    if !GUIDE.hwnd || !DllCall("IsWindow", "ptr", GUIDE.hwnd) || !DllCall("IsWindowVisible", "ptr", GUIDE.hwnd) {
+        if shown
+            ToolTip(, , , 19)
+        cur := 0, shown := false
+        if !GUIDE.hwnd || !DllCall("IsWindow", "ptr", GUIDE.hwnd)
+            SetTimer(PadGuideTipTick, 0)
+        return
+    }
+    MouseGetPos(, , , &h, 2)
+    if !GUIDE_TIPS.Has(h)
+        h := 0
+    if h != cur {
+        cur := h, since := A_TickCount
+        if shown
+            ToolTip(, , , 19), shown := false
+        return
+    }
+    if h && !shown && A_TickCount - since >= 400 {
+        ToolTip(GUIDE_TIPS[h], , , 19)
+        shown := true
+    }
+}
+
 PadAnyUsed() {
     for id, key in cfg.pad.keys
         if PadKeyUsed(key)
@@ -4028,6 +4128,9 @@ ShowSettings(*) {
         for hs in SLIDERS
             RefreshSlider(hs)
         ApplyTheme(guideWin)
+        for hw, ctrl in guideWin                          ; its drawn pictures (the numpad grid)
+            if ctrl.HasOwnProp("drawFn")
+                try ctrl.drawFn.Call(ctrl, false)
         DllCall("uxtheme\SetWindowTheme", "ptr", guideWin.Hwnd, t.dark ? "str" : "ptr", t.dark ? "DarkMode_Explorer" : 0, "ptr", 0)
         if !InstalledHere()
             startEn.lbl.SetFont("c" t.muted)
@@ -4246,6 +4349,7 @@ ConfigSig(c) {
 ; does" lines. Only features that are switched on are shown. It is built in a child window
 ; with its own scrollbar, so it scrolls when there are more lines than fit.
 ShortcutGuide(g) {
+    GUIDE_TIPS.Clear()
     sg := Gui("-Caption +Parent" g.Hwnd " +0x200000")   ; 0x200000 = WS_VSCROLL
     sg.MarginX := 0, sg.MarginY := 0
     col := [{x: 15, y: 12}, {x: 415, y: 12}]
@@ -4288,15 +4392,7 @@ ShortcutGuide(g) {
     }
     if cfg.pad.enabled && PadAnyUsed() {
         Header(c, "Numpad  (Num Lock off)")
-        for kd in PAD_KEYS() {
-            if kd.id = "NumLock" || !cfg.pad.keys.Has(kd.id) || !PadKeyUsed(pk := cfg.pad.keys[kd.id])
-                continue
-            if pk.tap.Length
-                Tip(c, Chr(PadKeyGlyph(pk, pk.tap)), PadKeyTitle(kd.id), PadKeyLabel(kd.id, pk), MicIconFont())
-            if pk.hold.Length
-                Tip(c, Chr(PadKeyGlyph(pk, pk.hold)), "Hold " PadKeyTitle(kd.id)
-                    , pk.name != "" ? pk.name " (hold)" : PadStepText(pk.hold[1]), MicIconFont())
-        }
+        PadGuideGrid(sg, c)
     }
     Header(c, "Text shortcuts")
     for snip in cfg.snippets    ; one line each: "@@   your.email@mail.com"

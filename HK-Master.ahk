@@ -2560,10 +2560,11 @@ PadOpenWindows(path) {
 
 PadCloseWindows(list) {
     for w in list {
-        if IsObject(w)
+        if IsObject(w) {                               ; (braces: v2's try takes its own else)
             try w.Quit()                               ; an Explorer window or tab
-        else
+        } else {
             try WinClose(w)
+        }
     }
 }
 

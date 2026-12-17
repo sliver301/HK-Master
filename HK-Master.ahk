@@ -2154,12 +2154,35 @@ PadDown(id, *) {
         PadNotice("Stopped: " PadKeyLabel(id, key), 0xE71A)
         return
     }
+    if (rs := PadRepeatStep(key)) {                          ; volume up / down that keeps going while held
+        st.held := true
+        PadMedia(rs)
+        SetTimer(PadRepeatTick.Bind(id, st, rs), -350)
+        return
+    }
     if !key.hold.Length {                                   ; nothing on hold: run at once
         st.held := true
         PadTap(id, key)
         return
     }
     SetTimer(PadHoldCheck.Bind(id, st), -cfg.pad.holdMs)
+}
+
+; A key whose press is one "Volume up / down" step set to keep going: that step, else 0.
+PadRepeatStep(key) {
+    if key.tap.Length != 1 || (key.toggle && key.tap2.Length)
+        return 0
+    s := key.tap[1]
+    w := PadField(s, "what", "")
+    return s.k = "media" && (w = "up" || w = "down") && PadField(s, "repeat", 0) ? s : 0
+}
+
+; Every 50 ms while the key is still down (after a first 0.35 s, like a keyboard's own repeat).
+PadRepeatTick(id, st, s) {
+    if !PAD_DOWN.Has(id) || PAD_DOWN[id] != st
+        return
+    PadMedia(s)
+    SetTimer(PadRepeatTick.Bind(id, st, s), -50)
 }
 
 PadHoldCheck(id, st) {
@@ -2244,7 +2267,7 @@ PadKeyLabel(id, key) {
 ; ---- Steps -----------------------------------------------------------------------
 ; kind, name in the Add step menu, icon (Windows' icon font)
 PAD_KINDS() => [["web", "Open websites", 0xE774], ["app", "Open an app, file or folder", 0xE8E5]
-    , ["keys", "Press a shortcut", 0xE765], ["text", "Type text", 0xE8D2]
+    , ["close", "Close an app, file or folder", 0xE8BB], ["keys", "Press a shortcut", 0xE765], ["text", "Type text", 0xE8D2]
     , ["media", "Media and volume", 0xE768], ["sound", "Play a sound", 0xE8D6]
     , ["say", "Say something out loud", 0xE7F5], ["window", "Window", 0xE8A7]
     , ["system", "System", 0xE7E8], ["cmd", "Run a command", 0xE756]
@@ -2272,9 +2295,12 @@ PadFields(kind) {
                 , {f: "args", type: "line", label: "Arguments (optional)", def: ""}
                 , {f: "show", type: "drop", label: "Window", def: "normal"
                     , items: ["Normal", "Minimised", "Maximised"], vals: ["normal", "min", "max"]}
-                , {f: "again", type: "drop", label: "If it's already open", def: "close"
-                    , items: ["Close it (the key opens and closes)", "Bring it to the front", "Open another one"], vals: ["close", "front", "new"]}
+                , {f: "again", type: "drop", label: "If it's already open", def: "front"
+                    , items: ["Bring it to the front", "Open another one"], vals: ["front", "new"]}
                 , {f: "admin", type: "check", label: "Run as administrator", def: 0}]
+        case "close":
+            return [{f: "path", type: "path", label: "App, file or folder", def: "", mode: "any"
+                , note: "Closes that app's windows, that folder's Explorer window or tab, or the window with that file."}]
         case "keys":
             return [{f: "keys", type: "keys", label: "Shortcut", def: "", note: "Click the box and press the keys. Sent to the window in front."}]
         case "text":
@@ -2284,7 +2310,9 @@ PadFields(kind) {
                     , items: ["Play / pause", "Next track", "Previous track", "Stop", "Volume up", "Volume down"
                         , "Mute / unmute", "Set the volume", "Microphone on / off", "Deafen the call"]
                     , vals: ["play", "next", "prev", "stop", "up", "down", "mute", "set", "mic", "deafen"]}
-                , {f: "vol", type: "num", label: "Volume (%)", def: 50, when: ["what", "set"]}]
+                , {f: "vol", type: "num", label: "Volume (%)", def: 50, when: ["what", "set"]}
+                , {f: "repeat", type: "check", label: "Holding the key keeps changing the volume", def: 1, when: ["what", ["up", "down"]]
+                    , note: "Then the key's When held list isn't used."}]
         case "sound":
             return [{f: "path", type: "path", label: "Sound file", def: "", mode: "sound"}
                 , {f: "vol", type: "num", label: "Volume (%)", def: 100}
@@ -2341,14 +2369,17 @@ PadStepText(s) {
             host := RegExReplace(host, "[/?#].*$")
             return "Open " host (urls.Length > 1 ? " + " (urls.Length - 1) " more" : "")
         case "app":
-            return (PadAgain(s) = "close" ? "Open / close " : "Open ") PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
+            return "Open " PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
+        case "close":
+            return "Close " PadFileName(PadField(s, "path"))
         case "keys":
             return "Press " PrettyKeys(PadField(s, "keys"))
         case "text":
             return "Type " PadQuote(PadField(s, "text"))
         case "media":
             w := PadField(s, "what", "play")
-            return w = "set" ? "Volume " Round(NumOr(PadField(s, "vol"), 50)) "%" : PadItem("media", "what", w)
+            return w = "set" ? "Volume " Round(NumOr(PadField(s, "vol"), 50)) "%"
+                : PadItem("media", "what", w) ((w = "up" || w = "down") && PadField(s, "repeat", 0) ? " (hold: keeps going)" : "")
         case "sound":
             return "Play " PadFileName(PadField(s, "path"))
         case "say":
@@ -2445,12 +2476,8 @@ PadStep(s, id, gen) {
             path := PadExpand(PadField(s, "path"))
             if path = ""
                 throw Error("no path")
-            again := PadAgain(s)
-            if again != "new" && (open := PadOpenWindows(path)).Length {
-                if again = "close"
-                    PadCloseWindows(open)
-                else
-                    PadFront(open[1])
+            if PadAgain(s) = "front" && (open := PadOpenWindows(path)).Length {
+                PadFront(open[1])
                 return
             }
             target := (InStr(path, " ") ? '"' path '"' : path) (PadField(s, "args") != "" ? " " PadField(s, "args") : "")
@@ -2459,6 +2486,11 @@ PadStep(s, id, gen) {
             SplitPath(path, , &dir)
             sh := PadField(s, "show", "normal")
             Run(target, DirExist(dir) ? dir : "", sh = "min" ? "Min" : sh = "max" ? "Max" : "")
+        case "close":
+            path := PadExpand(PadField(s, "path"))
+            if path = ""
+                throw Error("no path")
+            PadCloseWindows(PadOpenWindows(path))          ; not open: nothing to do
         case "keys":
             if PadField(s, "keys") = ""
                 throw Error("no keys")
@@ -2522,8 +2554,10 @@ PadStep(s, id, gen) {
 ; the front, or open another one. Steps from before this choice had "focus" (front / new).
 PadAgain(s) {
     a := PadField(s, "again", "")
-    if a = "close" || a = "front" || a = "new"
+    if a = "front" || a = "new"
         return a
+    if a = "close"                                     ; a short-lived test build: close is its own step now
+        return "front"
     return PadField(s, "focus", 1) ? "front" : "new"
 }
 
@@ -3328,7 +3362,11 @@ PadStepDialog(owner, kind, s := 0) {
             for r2 in rows
                 if r2.fd.f = row.fd.when[1]
                     dfd := r2.fd
-            on := dfd && dfd.vals[dd.sel] = row.fd.when[2]
+            want := row.fd.when[2], got := dfd ? dfd.vals[dd.sel] : ""
+            on := false
+            for wv in (want is Array ? want : [want])      ; one value, or a list of values
+                if got = wv
+                    on := true
             for c in row.ctrls
                 try c.Visible := on
         }
@@ -3411,7 +3449,7 @@ PadStepDialog(owner, kind, s := 0) {
 PadStepProblem(s) {
     switch s.k {
         case "web": return PadUrls(s.urls).Length ? "" : "Please type at least one link."
-        case "app": return s.path != "" ? "" : "Please choose an app, a file or a folder."
+        case "app", "close": return s.path != "" ? "" : "Please choose an app, a file or a folder."
         case "keys": return s.keys != "" ? "" : "Please click the box and press the keys."
         case "text", "say": return Trim(s.text) != "" ? "" : "Please type the text."
         case "sound": return s.path != "" ? (s.vol <= 100 ? "" : "The volume goes up to 100.") : "Please choose a sound file."
@@ -3428,7 +3466,7 @@ PadStepProblem(s) {
 ; does and what holding it does. Text that doesn't fit ends with "..."; hovering such a key
 ; (or one with several steps) shows everything in a tooltip (PadGuideTipTick).
 PadGuideGrid(sg, c) {
-    CW := 92, CH := 58, G := 4
+    CW := 92, CH := 92, G := 4                      ; square keys, like the Numpad page
     for kd in PAD_KEYS() {
         x := c.x + (kd.c - 1) * (CW + G), y := c.y + (kd.r - 1) * (CH + G)
         w := kd.cw * CW + (kd.cw - 1) * G, h := kd.rh * CH + (kd.rh - 1) * G
@@ -3463,22 +3501,25 @@ PadGuideCellDraw(b, hot := false) {
     }
     try GUIDE_TIPS.Delete(b.Hwnd)
     if id = "NumLock" {
-        Gp_Text(cv, "Num Lock", 0, 8, w, 18, t.muted, 10, true, 1, 5)
-        Gp_Text(cv, "off: buttons", 0, 28, w, 18, t.muted, 9.5, false, 1, 5)
+        Gp_Text(cv, "Num Lock", 0, 26, w, 18, t.muted, 10, true, 1, 5)
+        Gp_Text(cv, "off: buttons", 0, 46, w, 18, t.muted, 9.5, false, 1, 5)
     } else if !used {
         Gp_Text(cv, b.kd.cap, 0, 0, w, h, t.muted, b.kd.cap = "Enter" ? 11 : 14, false, 1, 5)
     } else {
-        Gp_Text(cv, Chr(PadKeyGlyph(key)), 7, 4, 18, 18, fg, 12, false, 0, 4, MicIconFont())
-        Gp_Text(cv, b.kd.cap, 27, 4, w - 33, 18, sub, b.kd.cap = "." ? 15 : 10, true, 0, 5)
+        ; Like the Numpad page's keys: the number in the corner, the icon in the middle, the
+        ; words under it (a tall or wide key keeps them in its middle).
+        oy := (h - 92) / 2
+        Gp_Text(cv, b.kd.cap, 8, 4, 40, 18, sub, b.kd.cap = "." ? 15 : 10, true, 0, 5)
         press := key.tap.Length ? (key.name != "" ? key.name : PadStepText(key.tap[1])) : ""
         hold := key.hold.Length ? PadStepText(key.hold[1]) : ""
+        Gp_Text(cv, Chr(PadKeyGlyph(key)), 0, oy + 18, w, 28, fg, 19, false, 1, 4, MicIconFont())
         if press != ""
-            Gp_Text(cv, press, 7, 22, w - 12, 16, fg, 10.5, false, 0, 5)
+            Gp_Text(cv, press, 5, oy + 50, w - 10, 16, fg, 10.5, false, 1, 5)
         if hold != ""
-            Gp_Text(cv, "Hold: " hold, 7, press != "" ? 38 : 22, w - 12, 16, sub, 9.5, false, 0, 5)
+            Gp_Text(cv, "Hold: " hold, 5, oy + (press != "" ? 68 : 50), w - 10, 16, sub, 9.5, false, 1, 5)
         ; Everything, for the tooltip: shown when the key's text is cut short or there is more to it.
         more := key.tap.Length > 1 || key.hold.Length > 1 || (key.toggle && key.tap2.Length)
-        long := StrLen(press) * 6.2 > w - 12 || StrLen("Hold: " hold) * 5.6 > w - 12
+        long := StrLen(press) * 6.2 > w - 10 || StrLen("Hold: " hold) * 5.6 > w - 10
         if more || long {
             full := PadKeyTitle(id) (key.name != "" ? ": " key.name : "")
             full .= PadGuideList(key.toggle && key.tap2.Length ? "Press (1st, 3rd...)" : "Press", key.tap)

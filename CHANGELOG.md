@@ -16,7 +16,7 @@
 
 **Changed**
 - Open and Close recognise a folder that is already open however its path is written: a mapped drive (S:\...) and its network share (\\server\share\...) count as the same folder, and so do short forms like %TEMP%.
-- Close (and closing again from an Open step) closes every copy: two windows or tabs of the same folder both close. It never closes an app's own "Save changes?" box.
+- Close (and closing again from an Open step) closes every copy: separate windows and Explorer tabs of the same folder all close, and other tabs in that window are left alone. It never closes an app's own "Save changes?" box.
 - Fixed an occasional "The control is destroyed" error when a notice was fading out just as a new one appeared.
 - Drop-down menus are as wide as their longest item, so no words are cut off.
 - The microphone, deafen and numpad notices now match the app: frosted glass when glass is on (the theme's own colours otherwise), the icon on an accent tile, a bit bigger, as wide as the words, and a quick fade in and out. They sit a little higher so they never cover Windows' own volume pop-up, and pressing again quickly changes the words in place instead of making the notice flicker.

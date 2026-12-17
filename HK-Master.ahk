@@ -2042,18 +2042,39 @@ PadCloseKey(id, key) {
         return false
     if cfg.pad.notice
         PadNotice("Close: " PadKeyLabel(id, key), 0xE8BB)
-    PadCloseWindows(open)
-    SetTimer(PadCloseRest.Bind(() => PadClosable(key, id), 6), -300)
+    PadCloseAll(open, () => PadClosable(key, id))
     return true
 }
 
-; Closing one copy can leave another (a second window or tab of the same folder, a window that
-; was busy): look again a few times, 0.3 s apart, until none is left.
-PadCloseRest(find, tries) {
-    if tries <= 0 || !(open := find()).Length
-        return
-    PadCloseWindows(open)
-    SetTimer(PadCloseRest.Bind(find, tries - 1), -300)
+; Closes everything in the list, then looks again until nothing is left: Explorer closes only
+; one tab of a window at a time, so two tabs of the same folder need two rounds.
+; Closes everything in the list, then looks again until nothing is left. Explorer closes a tab
+; only while it is its window's tab in front (Quit on any other tab does nothing), so a window
+; showing this folder in a tab that isn't in front is stepped to its next tab (Ctrl+Tab) and
+; looked at again. Other tabs are never closed.
+PadCloseAll(list, again) {
+    loop 24 {
+        n := list.Length
+        back := PadCloseWindows(list)
+        Sleep(400)
+        if !(list := again()).Length
+            return
+        if !back.Count && list.Length >= n && !PadHasTabs(list)   ; an app asking to save: leave it be
+            return
+        for hw in back {                               ; this folder is open in a tab behind another
+            try {
+                WinActivate(hw)
+                if WinWaitActive(hw, , 1)
+                    Send("^{Tab}")
+            }
+        }
+        if back.Count {
+            Sleep(400)
+            list := again()
+            if !list.Length
+                return
+        }
+    }
 }
 
 PadClone(p) {
@@ -2670,8 +2691,7 @@ PadStep(s, id, gen) {
             path := PadExpand(PadField(s, "path"))
             if path = ""
                 throw Error("no path")
-            PadCloseWindows(PadOpenWindows(path))          ; not open: nothing to do
-            SetTimer(PadCloseRest.Bind(() => PadOpenWindows(path), 6), -300)
+            PadCloseAll(PadOpenWindows(path), () => PadOpenWindows(path))   ; not open: nothing to do
         case "keys":
             if PadField(s, "keys") = ""
                 throw Error("no keys")
@@ -2783,8 +2803,7 @@ PadOpenWindows(path) {
     for hw in WinGetList(isExe ? "ahk_exe " name : "") {
         try {
             if WinGetPID(hw) = me || !(WinGetStyle(hw) & 0x10000000) || (WinGetExStyle(hw) & 0x80)   ; hidden / tool windows
-                continue
-            if DllCall("GetWindow", "ptr", hw, "uint", 4, "ptr")            ; a dialog of it (Save changes?): leave it
+                || DllCall("GetWindow", "ptr", hw, "uint", 4, "ptr")      ; owned: a dialog ("Save changes?") stays
                 continue
             t := WinGetTitle(hw)
             if t = "" || (!isExe && !InStr(t, stem))
@@ -2795,14 +2814,64 @@ PadOpenWindows(path) {
     return out
 }
 
+; Closes the windows in the list. Explorer gives one Shell object per tab: a window showing only
+; this folder is closed (WinClose); in a window with more tabs, Quit does nothing, so the tab is
+; closed with Ctrl+W while it is the window's tab in front (one per window per call). Windows
+; where this folder is only in tabs behind others are given back (hwnd -> 1) for PadCloseAll to
+; step through. Other tabs are never closed.
 PadCloseWindows(list) {
+    back := Map(), seen := Map(), tabs := Map()
+    try for x in ComObject("Shell.Application").Windows   ; how many tabs each window has
+        try tabs[x.HWND] := (tabs.Has(x.HWND) ? tabs[x.HWND] : 0) + 1
     for w in list {
-        if IsObject(w) {                               ; (braces: v2's try takes its own else)
-            try w.Quit()                               ; an Explorer window or tab
-        } else {
+        if !IsObject(w) {
             try WinClose(w)
+            continue
+        }
+        hw := 0
+        try hw := w.HWND
+        if !hw || seen.Has(hw)
+            continue
+        seen[hw] := 1
+        if !tabs.Has(hw) || tabs[hw] <= 1 {            ; a window with just this folder (Quit can fail
+            try WinClose(hw)                           ; once a window has had tabs)
+            continue
+        }
+        front := 0                                     ; this window's tab in front (its top tab window)
+        try front := ControlGetHwnd("ShellTabWindowClass1", "ahk_id " hw)
+        hit := false
+        for v in list
+            try if IsObject(v) && v.HWND = hw && front && PadTabHwnd(v) = front
+                hit := true
+        if !hit {
+            back[hw] := 1
+            continue
+        }
+        try {
+            WinActivate(hw)
+            if WinWaitActive(hw, , 1) && ControlGetHwnd("ShellTabWindowClass1", "ahk_id " hw) = front
+                Send("^w")                             ; closes the tab in front
         }
     }
+    return back
+}
+
+PadHasTabs(list) {
+    for w in list
+        if IsObject(w)
+            return true
+    return false
+}
+
+; The window of one Explorer tab (its ShellTabWindowClass), from its Shell object, or 0.
+PadTabHwnd(w) {
+    static IID := "{000214E2-0000-0000-C000-000000000046}"   ; IShellBrowser
+    th := 0
+    try {
+        sb := ComObjQuery(w, IID, IID)
+        ComCall(3, sb, "ptr*", &th)                    ; IOleWindow::GetWindow
+    }
+    return th
 }
 
 PadFront(w) {

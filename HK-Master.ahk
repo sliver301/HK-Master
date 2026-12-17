@@ -2674,15 +2674,27 @@ PadAgain(s) {
     return PadField(s, "focus", 1) ? "front" : "new"
 }
 
+; A folder or file path in its full, long form (C:\Users\ENG-KA~1\.. -> C:\Users\Eng-Karim Osama\..),
+; so two spellings of the same place compare equal. Unchanged if Windows can't resolve it.
+PadLongPath(p) {
+    buf := Buffer(4096 * 2)
+    if DllCall("GetFullPathNameW", "str", p, "uint", 4096, "ptr", buf, "ptr", 0, "uint")
+        p := StrGet(buf)
+    if DllCall("GetLongPathNameW", "str", p, "ptr", buf, "uint", 4096, "uint")
+        p := StrGet(buf)
+    return RTrim(p, "\")
+}
+
 ; The windows showing this app (.exe), folder (an Explorer window or tab: its Shell object, so
 ; only that tab closes) or file (a window whose title has the file's name). [] when none.
 PadOpenWindows(path) {
     out := []
     path := RTrim(path, "\")
     if DirExist(path) {
+        want := StrLower(PadLongPath(path))            ; %TEMP% can be C:\Users\ENG-KA~1\...: Explorer shows the long form
         try for w in ComObject("Shell.Application").Windows {
             try {
-                if StrLower(RTrim(w.Document.Folder.Self.Path, "\")) = StrLower(path)
+                if StrLower(PadLongPath(RTrim(w.Document.Folder.Self.Path, "\"))) = want
                     out.Push(w)
             }
         }

@@ -3450,11 +3450,17 @@ PadGuideCellDraw(b, hot := false) {
     key := id != "NumLock" && cfg.pad.keys.Has(id) ? cfg.pad.keys[id] : 0
     used := PadKeyUsed(key)
     custom := used && key.color != ""
-    fill := custom ? key.color : used ? t.btn : MixHex(t.btn, t.dark ? "000000" : "FFFFFF", 0.45)
+    fill := custom ? key.color : t.btn
     fg := custom ? (Luma(fill) > 0.6 ? "1B1B1B" : "FFFFFF") : t.fg
     sub := custom ? fg : t.muted
     cv := Gp_Canvas(b.px, b.py, t.bg, true)
-    Gp_Round(cv, 0, 0, w, h, 8, fill)
+    if used || id = "NumLock"
+        Gp_Round(cv, 0, 0, w, h, 8, fill)
+    else {                                         ; nothing set: just an outline, so set keys stand out (light too)
+        bw := Round(cv.k) / cv.k
+        Gp_Round(cv, 0, 0, w, h, 8, t.line)
+        Gp_Round(cv, bw, bw, w - 2 * bw, h - 2 * bw, 8 - bw, t.HasOwnProp("key") ? t.key : t.bg)
+    }
     try GUIDE_TIPS.Delete(b.Hwnd)
     if id = "NumLock" {
         Gp_Text(cv, "Num Lock", 0, 8, w, 18, t.muted, 10, true, 1, 5)

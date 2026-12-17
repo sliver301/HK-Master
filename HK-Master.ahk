@@ -604,31 +604,46 @@ MicIconFont() {
 ; (E720; E7F6 headphones for deafen; crossed out when off) and the words. Doesn't take the focus or the mouse; gone after
 ; 1.5 s, or replaced by the next one.
 MicOsd(off, text, glyph := 0xE720) {
-    static osd := 0
-    try osd.Destroy()
-    ; Solid colours of Windows 11's own flyouts (the glass themes' black would show as black here).
-    dk := IsDarkTheme(), bgc := dk ? "2C2C2C" : "F9F9F9", fgc := dk ? "FFFFFF" : "1B1B1B"
+    static osd := 0, pic := 0, gen := 0
+    ; The app's own solid colours (glass can't be used on a window that never takes the focus)
+    ; and its accent colour for the icon. One window is kept and redrawn in place, so pressing
+    ; again quickly only changes the words (no flicker); it goes 1.5 s after the last one.
+    dk := IsDarkTheme()
+    bg := dk ? "202020" : "F9F9F9", fg := dk ? "F3F4F8" : "1B1B1B", edge := dk ? "3C3C3C" : "D5D5D5"
+    acc := AccentHex()
+    if dk && Luma(acc) < 0.35                       ; a deep accent on dark: lighter, so it shows
+        acc := MixHex(acc, "FFFFFF", 0.35)
+    chip := MixHex(bg, acc, dk ? 0.20 : 0.13)
     k := A_ScreenDPI / 96
-    W := 290, H := 56
-    osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
-    osd.MarginX := 0, osd.MarginY := 0
-    osd.BackColor := bgc
-    pic := osd.AddText("x0 y0 w" W " h" H " +0xD", "")
-    pic.GetPos(, , &pw, &ph)
-    cv := Gp_Canvas(pw, ph, bgc, true)
-    Gp_Rect(cv, 0, 0, W, H, bgc)              ; solid: drawn pictures otherwise sit on the window colour
-    Gp_Text(cv, Chr(glyph), 14, 0, 40, H, fgc, 22, false, 1, 4, MicIconFont())
-    if off {                                    ; the slash: a gap in the window colour, then the line
-        Gp_Line(cv, 18, 15, 46, 43, bgc, 5)
-        Gp_Line(cv, 18, 15, 46, 43, fgc, 2)
+    W := 300, H := 60
+    fresh := !(osd && DllCall("IsWindow", "ptr", osd.Hwnd))
+    if fresh {
+        osd := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020" (VerCompare(A_OSVersion, "10.0.22000") < 0 ? " +Border" : ""))
+        osd.MarginX := 0, osd.MarginY := 0
+        pic := osd.AddText("x0 y0 w" W " h" H " +0xD", "")
     }
-    Gp_Text(cv, text, 62, 0, W - 72, H, fgc, 14, false, 0, 4)
+    osd.BackColor := bg
+    pic.GetPos(, , &pw, &ph)
+    cv := Gp_Canvas(pw, ph, bg, true)
+    Gp_Rect(cv, 0, 0, W, H, bg)                     ; solid: drawn pictures otherwise sit on the window colour
+    Gp_Round(cv, 12, 12, 36, 36, 10, chip)          ; the icon on a soft accent tile, like the app's keys
+    Gp_Text(cv, Chr(glyph), 12, 12, 36, 36, acc, 17, false, 1, 4, MicIconFont())
+    if off {                                        ; crossed out: a gap in the tile colour, then the line
+        Gp_Line(cv, 20, 20, 40, 40, chip, 5)
+        Gp_Line(cv, 20, 20, 40, 40, acc, 2)
+    }
+    Gp_Text(cv, text, 62, 0, W - 74, H, fg, 14, false, 0, 4)
     SetBitmap(pic, Gp_Done(cv))
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 33, "int*", 2, "int", 4)   ; Windows 11: round corners
-    MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
-    osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 48 * k) " w" W " h" H)
-    me := osd
-    SetTimer(() => (osd = me ? (osd.Destroy(), osd := 0) : 0), -1500)
+    if fresh {
+        try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 33, "int*", 2, "int", 4)   ; Windows 11: round corners
+        e := Integer("0x" edge)
+        try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", osd.Hwnd, "int", 34, "uint*", ((e & 0xFF) << 16) | (e & 0xFF00) | (e >> 16), "int", 4)   ; its thin border
+        MonitorGetWorkArea(MonitorFromPt(A_ScreenWidth // 2, A_ScreenHeight // 2), &ml, &mt, &mr, &mb)
+        ; Above Windows' own volume / media flyout (bottom centre), never on top of it.
+        osd.Show("NA x" Round((ml + mr) / 2 - W * k / 2) " y" Round(mb - H * k - 150 * k) " w" W " h" H)
+    }
+    me := ++gen
+    SetTimer(() => (gen = me && osd ? (osd.Destroy(), osd := 0) : 0), -1500)
 }
 
 ; The volume control (IAudioEndpointVolume) of every working microphone; the default one first.
@@ -2179,7 +2194,7 @@ PadTap(id, key) {
 PadStart(id, steps, label, glyph := 0xE80A, notice := true) {
     if !steps.Length
         return
-    if notice && cfg.pad.notice
+    if notice && cfg.pad.notice && !PadOwnNotice(steps)
         PadNotice(label, glyph)
     SetTimer(PadRunSteps.Bind(id, steps), -1)
 }
@@ -2205,6 +2220,15 @@ PadRunSteps(id, steps) {
 }
 
 PadNotice(text, glyph := 0xE80A) => MicOsd(false, text, glyph)
+
+; Steps that already show something themselves: media and volume keys (Windows' own volume /
+; media flyout), the microphone and deafen notices, HK-Master's own. No second notice for them.
+PadOwnNotice(steps) {
+    for st in steps
+        if st.k != "media" && st.k != "hk"
+            return false
+    return true
+}
 
 ; The key's name, else what its first step does.
 PadKeyLabel(id, key) {
@@ -2247,7 +2271,8 @@ PadFields(kind) {
                 , {f: "args", type: "line", label: "Arguments (optional)", def: ""}
                 , {f: "show", type: "drop", label: "Window", def: "normal"
                     , items: ["Normal", "Minimised", "Maximised"], vals: ["normal", "min", "max"]}
-                , {f: "focus", type: "check", label: "If it is already open, bring it to the front", def: 1}
+                , {f: "again", type: "drop", label: "If it's already open", def: "close"
+                    , items: ["Close it (the key opens and closes)", "Bring it to the front", "Open another one"], vals: ["close", "front", "new"]}
                 , {f: "admin", type: "check", label: "Run as administrator", def: 0}]
         case "keys":
             return [{f: "keys", type: "keys", label: "Shortcut", def: "", note: "Click the box and press the keys. Sent to the window in front."}]
@@ -2315,7 +2340,7 @@ PadStepText(s) {
             host := RegExReplace(host, "[/?#].*$")
             return "Open " host (urls.Length > 1 ? " + " (urls.Length - 1) " more" : "")
         case "app":
-            return "Open " PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
+            return (PadAgain(s) = "close" ? "Open / close " : "Open ") PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
         case "keys":
             return "Press " PrettyKeys(PadField(s, "keys"))
         case "text":
@@ -2419,8 +2444,14 @@ PadStep(s, id, gen) {
             path := PadExpand(PadField(s, "path"))
             if path = ""
                 throw Error("no path")
-            if PadField(s, "focus", 1) && RegExMatch(path, "i)\.exe$") && PadFocusExe(path)
+            again := PadAgain(s)
+            if again != "new" && (open := PadOpenWindows(path)).Length {
+                if again = "close"
+                    PadCloseWindows(open)
+                else
+                    PadFront(open[1])
                 return
+            }
             target := (InStr(path, " ") ? '"' path '"' : path) (PadField(s, "args") != "" ? " " PadField(s, "args") : "")
             if PadField(s, "admin", 0)
                 target := "*RunAs " target
@@ -2483,6 +2514,66 @@ PadStep(s, id, gen) {
                     if cfg.win.enabled
                         StartKeySwitch()
             }
+    }
+}
+
+; An "open" step whose app, folder or file is already open: close it (default), bring it to
+; the front, or open another one. Steps from before this choice had "focus" (front / new).
+PadAgain(s) {
+    a := PadField(s, "again", "")
+    if a = "close" || a = "front" || a = "new"
+        return a
+    return PadField(s, "focus", 1) ? "front" : "new"
+}
+
+; The windows showing this app (.exe), folder (an Explorer window or tab: its Shell object, so
+; only that tab closes) or file (a window whose title has the file's name). [] when none.
+PadOpenWindows(path) {
+    out := []
+    path := RTrim(path, "\")
+    if DirExist(path) {
+        try for w in ComObject("Shell.Application").Windows {
+            try {
+                if StrLower(RTrim(w.Document.Folder.Self.Path, "\")) = StrLower(path)
+                    out.Push(w)
+            }
+        }
+        return out
+    }
+    SplitPath(path, &name, , &ext, &stem)
+    me := DllCall("GetCurrentProcessId")
+    isExe := ext = "exe"
+    if !isExe && StrLen(stem) < 3                      ; too short to find by title
+        return out
+    for hw in WinGetList(isExe ? "ahk_exe " name : "") {
+        try {
+            if WinGetPID(hw) = me || !(WinGetStyle(hw) & 0x10000000) || (WinGetExStyle(hw) & 0x80)   ; hidden / tool windows
+                continue
+            t := WinGetTitle(hw)
+            if t = "" || (!isExe && !InStr(t, stem))
+                continue
+            out.Push(hw)
+        }
+    }
+    return out
+}
+
+PadCloseWindows(list) {
+    for w in list {
+        if IsObject(w)
+            try w.Quit()                               ; an Explorer window or tab
+        else
+            try WinClose(w)
+    }
+}
+
+PadFront(w) {
+    if IsObject(w)
+        try w := w.HWND
+    try {
+        if WinGetMinMax(w) = -1
+            WinRestore(w)
+        WinActivate(w)
     }
 }
 

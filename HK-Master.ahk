@@ -2411,7 +2411,7 @@ PAD_ICONS() => [["Automatic", 0], ["Star", 0xE734], ["Heart", 0xEB51], ["Home", 
     , ["Power", 0xE7E8], ["Settings", 0xE713], ["Keyboard", 0xE765], ["Microphone", 0xE720]]
 
 ; Runs one step. id / run: to stop a wait when the key is pressed again or Esc.
-PadStep(s, id, run) {
+PadStep(s, id, gen) {
     switch s.k {
         case "web":
             PadWeb(s)
@@ -2463,7 +2463,7 @@ PadStep(s, id, run) {
         case "wait":
             ends := A_TickCount + Round(NumOr(PadField(s, "sec", 1), 1) * 1000)
             while A_TickCount < ends {
-                if !(PAD_RUN.Has(id) && PAD_RUN[id] = run)
+                if !(PAD_RUN.Has(id) && PAD_RUN[id] = gen)
                     return
                 Sleep(Min(50, ends - A_TickCount))
             }

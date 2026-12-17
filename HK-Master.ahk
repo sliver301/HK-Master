@@ -2043,7 +2043,17 @@ PadCloseKey(id, key) {
     if cfg.pad.notice
         PadNotice("Close: " PadKeyLabel(id, key), 0xE8BB)
     PadCloseWindows(open)
+    SetTimer(PadCloseRest.Bind(() => PadClosable(key, id), 6), -300)
     return true
+}
+
+; Closing one copy can leave another (a second window or tab of the same folder, a window that
+; was busy): look again a few times, 0.3 s apart, until none is left.
+PadCloseRest(find, tries) {
+    if tries <= 0 || !(open := find()).Length
+        return
+    PadCloseWindows(open)
+    SetTimer(PadCloseRest.Bind(find, tries - 1), -300)
 }
 
 PadClone(p) {
@@ -2661,6 +2671,7 @@ PadStep(s, id, gen) {
             if path = ""
                 throw Error("no path")
             PadCloseWindows(PadOpenWindows(path))          ; not open: nothing to do
+            SetTimer(PadCloseRest.Bind(() => PadOpenWindows(path), 6), -300)
         case "keys":
             if PadField(s, "keys") = ""
                 throw Error("no keys")
@@ -2772,6 +2783,8 @@ PadOpenWindows(path) {
     for hw in WinGetList(isExe ? "ahk_exe " name : "") {
         try {
             if WinGetPID(hw) = me || !(WinGetStyle(hw) & 0x10000000) || (WinGetExStyle(hw) & 0x80)   ; hidden / tool windows
+                continue
+            if DllCall("GetWindow", "ptr", hw, "uint", 4, "ptr")            ; a dialog of it (Save changes?): leave it
                 continue
             t := WinGetTitle(hw)
             if t = "" || (!isExe && !InStr(t, stem))

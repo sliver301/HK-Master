@@ -155,6 +155,7 @@ global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false} 
 ; Numpad buttons (SetupPad)
 global PAD_DOWN := Map()     ; key id -> {held, last} while the key is down
 global PAD_TOG := Map()      ; toggle keys: id -> true when the next tap runs the second list
+global PAD_WEBWIN := Map()   ; keys whose websites close again: id -> the browser window they opened
 global PAD_RUN := Map()      ; id -> run number of a list with waits still running (pressing again stops it)
 global PAD_GEN := 0
 global GUIDE_TIPS := Map()   ; Shortcuts page: numpad cell hwnd -> its full text, shown as a tooltip on hover
@@ -1988,23 +1989,56 @@ PadCloseMode(key) {
     if !key
         return ""
     for s in key.tap
-        if s.k = "app" && (m := PadField(s, "closeBy", "")) != ""
-            return m
+        if PadStepCloses(s)
+            return PadField(s, "closeBy")
     return ""
 }
 
+; A step that opens something (an app, file or folder; websites; Switch to an app; a Windows
+; Settings page; HK-Master settings) and is set to close it again.
+PadStepCloses(s) {
+    if PadField(s, "closeBy", "") = ""
+        return false
+    switch s.k {
+        case "app", "web": return true
+        case "window": return PadField(s, "what", "switch") = "switch"
+        case "system": return PadField(s, "what", "lock") = "settings"
+        case "hk": return PadField(s, "what", "settings") = "settings"
+    }
+    return false
+}
+
 ; The windows of everything the key opens and closes again (empty when none is open).
-PadClosable(key) {
+PadClosable(key, id) {
     out := []
-    for s in key.tap
-        if s.k = "app" && PadField(s, "closeBy", "") != "" && (path := PadExpand(PadField(s, "path"))) != ""
-            for w in PadOpenWindows(path)
-                out.Push(w)
+    for s in key.tap {
+        if !PadStepCloses(s)
+            continue
+        switch s.k {
+            case "app", "window":                      ; the file / folder / app's windows
+                if (path := PadExpand(PadField(s, "path"))) != ""
+                    for w in PadOpenWindows(path)
+                        out.Push(w)
+            case "web":                                  ; the browser window this key opened
+                if PAD_WEBWIN.Has(id) && WinExist("ahk_id " PAD_WEBWIN[id])
+                    out.Push(PAD_WEBWIN[id])
+            case "system":                               ; Windows Settings
+                for hw in WinGetList("Settings ahk_exe ApplicationFrameHost.exe")
+                    try if WinGetStyle(hw) & 0x10000000
+                        out.Push(hw)
+                for hw in WinGetList("ahk_exe SystemSettings.exe")
+                    try if WinGetTitle(hw) != "" && (WinGetStyle(hw) & 0x10000000)
+                        out.Push(hw)
+            case "hk":                                   ; our Settings: closed like its own X
+                if SettingsGui
+                    try out.Push(SettingsGui.Hwnd)
+        }
+    }
     return out
 }
 
 PadCloseKey(id, key) {
-    if !(open := PadClosable(key)).Length
+    if !(open := PadClosable(key, id)).Length
         return false
     if cfg.pad.notice
         PadNotice("Close: " PadKeyLabel(id, key), 0xE8BB)
@@ -2402,7 +2436,10 @@ PadFields(kind) {
             return [{f: "urls", type: "multi", label: "Links, one per line", h: 100, def: ""}
                 , {f: "browser", type: "drop", label: "Browser", def: "default"
                     , items: ["Default browser", "Chrome", "Edge", "Firefox"], vals: ["default", "chrome", "edge", "firefox"]}
-                , {f: "newWin", type: "check", label: "All in a new window", def: 0}]
+                , {f: "newWin", type: "check", label: "All in a new window", def: 0}
+                , {f: "closeBy", type: "drop", label: "Close it again by", def: ""
+                    , items: ["Not closing it (just open)", "Pressing the key again", "Holding the key"], vals: ["", "tap2", "hold"]
+                    , note: "Opens them in their own window so it can be closed."}]
         case "app":
             return [{f: "path", type: "path", label: "App, file or folder", def: "", mode: "any"}
                 , {f: "args", type: "line", label: "Arguments (optional)", def: ""}
@@ -2440,14 +2477,20 @@ PadFields(kind) {
                     , items: ["Switch to an app", "Minimise", "Maximise / restore", "Keep on top (on / off)", "Move to the next screen", "Close"]
                     , vals: ["switch", "min", "max", "top", "next", "close"]}
                 , {f: "path", type: "path", label: "App", def: "", mode: "exe", when: ["what", "switch"]
-                    , note: "Starts it if it isn't open. The others act on the window in front."}]
+                    , note: "Starts it if it isn't open. The others act on the window in front."}
+                , {f: "closeBy", type: "drop", label: "Close it again by", def: ""
+                    , items: ["Not closing it (just open)", "Pressing the key again", "Holding the key"], vals: ["", "tap2", "hold"], when: ["what", "switch"]
+                    , note: "This takes the key's Second tap or When held."}]
         case "system":
             return [{f: "what", type: "drop", label: "Action", def: "lock"
                     , items: ["Lock the PC", "Sleep", "Screenshot (snip)", "Show the desktop", "Open a Windows Settings page", "Empty the Recycle Bin"]
                     , vals: ["lock", "sleep", "snip", "desktop", "settings", "bin"]}
                 , {f: "page", type: "drop", label: "Settings page", def: "sound", when: ["what", "settings"]
                     , items: ["Sound", "Display", "Bluetooth & devices", "Wi-Fi", "Apps", "Default apps", "Mouse", "Power", "Personalisation", "Windows Update"]
-                    , vals: ["sound", "display", "bluetooth", "network-wifi", "appsfeatures", "defaultapps", "mousetouchpad", "powersleep", "personalization", "windowsupdate"]}]
+                    , vals: ["sound", "display", "bluetooth", "network-wifi", "appsfeatures", "defaultapps", "mousetouchpad", "powersleep", "personalization", "windowsupdate"]}
+                , {f: "closeBy", type: "drop", label: "Close it again by", def: ""
+                    , items: ["Not closing it (just open)", "Pressing the key again", "Holding the key"], vals: ["", "tap2", "hold"], when: ["what", "settings"]
+                    , note: "This takes the key's Second tap or When held."}]
         case "cmd":
             return [{f: "line", type: "multi", label: "Command", h: 80, def: ""}
                 , {f: "shell", type: "drop", label: "Run it in", def: "cmd", items: ["Command Prompt", "PowerShell"], vals: ["cmd", "ps"]}
@@ -2457,7 +2500,10 @@ PadFields(kind) {
         case "hk":
             return [{f: "what", type: "drop", label: "Action", def: "settings"
                     , items: ["Open HK-Master settings", "Pause / resume all shortcuts", "Fast scroll on / off", "Start key on / off"]
-                    , vals: ["settings", "pause", "fastscroll", "startkey"]}]
+                    , vals: ["settings", "pause", "fastscroll", "startkey"]}
+                , {f: "closeBy", type: "drop", label: "Close it again by", def: ""
+                    , items: ["Not closing it (just open)", "Pressing the key again", "Holding the key"], vals: ["", "tap2", "hold"], when: ["what", "settings"]
+                    , note: "This takes the key's Second tap or When held."}]
     }
     return []
 }
@@ -2474,8 +2520,13 @@ PadItem(kind, f, val) {
 
 PadField(s, f, def := "") => s.HasOwnProp(f) ? s.%f% : def
 
-; One line per step, in plain words ("Open Revit", "Wait 3 s").
+; One line per step, in plain words ("Open Revit", "Wait 3 s"), and how it closes again.
 PadStepText(s) {
+    c := PadStepCloses(s) ? PadField(s, "closeBy", "") : ""
+    return PadStepWords(s) (c = "tap2" ? ", press again to close" : c = "hold" ? ", hold to close" : "")
+}
+
+PadStepWords(s) {
     switch s.k {
         case "web":
             urls := PadUrls(PadField(s, "urls"))
@@ -2486,7 +2537,6 @@ PadStepText(s) {
             return "Open " host (urls.Length > 1 ? " + " (urls.Length - 1) " more" : "")
         case "app":
             return "Open " PadFileName(PadField(s, "path")) (PadField(s, "admin", 0) ? " (as admin)" : "")
-                . (PadField(s, "closeBy", "") = "tap2" ? ", press again to close" : PadField(s, "closeBy", "") = "hold" ? ", hold to close" : "")
         case "close":
             return "Close " PadFileName(PadField(s, "path"))
         case "keys":
@@ -2588,7 +2638,10 @@ PAD_ICONS() => [["Automatic", 0], ["Star", 0xE734], ["Heart", 0xEB51], ["Home", 
 PadStep(s, id, gen) {
     switch s.k {
         case "web":
-            PadWeb(s)
+            if PadStepCloses(s)
+                PadWebOwn(s, id)
+            else
+                PadWeb(s)
         case "app":
             path := PadExpand(PadField(s, "path"))
             if path = ""
@@ -2775,18 +2828,55 @@ PadFocusExe(path) {
     return false
 }
 
-PadWeb(s) {
+; Websites that close again: in a new window of the browser, and that window is remembered
+; for the key (the first new window of that browser within 6 s).
+PadWebOwn(s, id) {
+    br := PadField(s, "browser", "default")
+    exe := br = "chrome" ? "chrome.exe" : br = "edge" ? "msedge.exe" : br = "firefox" ? "firefox.exe" : PadDefaultBrowser()
+    SplitPath(exe, &bexe)
+    if !PadIsBrowser(bexe) {                           ; the default is a link router or unknown: a running
+        exe := "msedge.exe"                            ; browser opens it (else Edge, always there)
+        for b in ["chrome.exe", "firefox.exe", "brave.exe", "vivaldi.exe", "opera.exe", "msedge.exe"]
+            if ProcessExist(b) {
+                exe := b
+                break
+            }
+        bexe := exe
+    }
+    seen := Map()
+    for hw in WinGetList("ahk_exe " bexe)
+        seen[hw] := 1
+    PadWeb(s, exe)
+    ends := A_TickCount + 6000
+    while A_TickCount < ends {
+        Sleep(150)
+        for hw in WinGetList("ahk_exe " bexe) {
+            try {
+                if seen.Has(hw) || WinGetTitle(hw) = "" || !(WinGetStyle(hw) & 0x10000000) || (WinGetExStyle(hw) & 0x80)
+                    continue
+                PAD_WEBWIN[id] := hw
+                return
+            }
+        }
+    }
+}
+
+; A browser's exe name (not a link router or other handler).
+PadIsBrowser(name) => RegExMatch(name, "i)^(chrome|msedge|firefox|brave|vivaldi|opera|librewolf|waterfox|floorp|zen|chromium|thorium|arc)\.exe$")
+
+; own: the browser to open them in, in a new window (websites that close again).
+PadWeb(s, own := "") {
     urls := PadUrls(PadField(s, "urls"))
     if !urls.Length
         throw Error("no links")
     br := PadField(s, "browser", "default")
-    newWin := PadField(s, "newWin", 0)
+    newWin := own != "" || PadField(s, "newWin", 0)
     if br = "default" && !newWin {                     ; Windows opens each in the default browser
         for u in urls
             Run(u)
         return
     }
-    exe := br = "chrome" ? "chrome.exe" : br = "edge" ? "msedge.exe" : br = "firefox" ? "firefox.exe" : PadDefaultBrowser()
+    exe := own != "" ? own : br = "chrome" ? "chrome.exe" : br = "edge" ? "msedge.exe" : br = "firefox" ? "firefox.exe" : PadDefaultBrowser()
     SplitPath(exe, &name)
     q := ""
     for u in urls

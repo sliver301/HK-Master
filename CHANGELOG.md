@@ -5,6 +5,7 @@
 **Changed**
 - Updating no longer lags the PC. When you press **Update**, HK-Master closes itself first, so its keyboard and mouse hooks are gone, and a small window downloads the new version with a progress bar and a **Cancel** button. When it's done, the new version starts by itself.
 - The download uses Windows' own curl first, then Windows' Internet settings (a proxy set there), and gives up within about half a minute when the network can't reach GitHub, then asks you to download it yourself. If it fails or you cancel, your current version starts again. No more chain of error boxes.
+- If the download fails, the reason (curl's error code, whether the file arrived, or whether something such as an antivirus removed it) is written to `error-log.txt` in the settings folder.
 - These changes take effect from the next update after 2.2.6, because the version you already have does the update to 2.2.6.
 - The tray icon's tooltip shows the version (like "HK-Master 2.2.6").
 - Fixed an occasional "This global variable has not been assigned a value [LAYERED]" error right after HK-Master started (a window message arrived before the app was ready for it).

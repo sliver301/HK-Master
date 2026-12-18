@@ -7789,7 +7789,8 @@ UpdateHelper(url, ver, target, size, oldPid) {
     hasCurl := FileExist(curl)
     if hasCurl && !cancelled {
         pid := 0
-        try Run('"' curl '" -L -f -s --connect-timeout 10 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        try Run('"' curl '" -L -f -s -S --connect-timeout 10 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        hp := pid ? DllCall("OpenProcess", "uint", 0x1000, "int", 0, "uint", pid, "ptr") : 0   ; to read its exit code
         if pid {
             while ProcessExist(pid) && !cancelled {
                 got := 0
@@ -7800,8 +7801,14 @@ UpdateHelper(url, ver, target, size, oldPid) {
             if cancelled
                 try ProcessClose(pid)
             ok := !cancelled && GoodExe(tmp)
+            code := -1
+            if hp
+                DllCall("GetExitCodeProcess", "ptr", hp, "uint*", &code), DllCall("CloseHandle", "ptr", hp)
+            if !ok && !cancelled
+                ULog("curl exit code " code ", " FileInfo())     ; codes: curl.se/libcurl/c/libcurl-errors.html
         }
-    }
+    } else if !hasCurl
+        ULog("no curl.exe")
     if !ok && !cancelled && !hasCurl {
         Status("Trying another way...")
         ok := WinHttpGet()
@@ -7809,7 +7816,11 @@ UpdateHelper(url, ver, target, size, oldPid) {
     if !ok && !cancelled {
         Status("Trying another way...")
         try Download(url, tmp)                    ; blocks this window a moment; no hooks here to lag
+        catch as e
+            ULog("Download(): " e.Message " " e.Extra)
         ok := !cancelled && GoodExe(tmp)
+        if !ok && !cancelled
+            ULog("Download(): " FileInfo())
     }
     if cancelled || !ok {
         try FileDelete(tmp)
@@ -7846,6 +7857,21 @@ UpdateHelper(url, ver, target, size, oldPid) {
     }
     return
 
+    ; Why a download failed, in error-log.txt (the settings folder), so it can be looked into.
+    ULog(msg) {
+        try FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") "  HK-Master " APP_VERSION "  update to " ver ": " msg
+            . "  [" A_OSVersion "]`n", DATA_DIR "\error-log.txt", "UTF-8")
+    }
+    FileInfo() {                                    ; what landed in Temp (an antivirus may have removed it)
+        if !FileExist(tmp)
+            return "no file in Temp"
+        info := "file " FileGetSize(tmp) " bytes (expected " size ")"
+        try {
+            f := FileOpen(tmp, "r"), info .= f.ReadUShort() = 0x5A4D ? ", is a program" : ", not a program", f.Close()
+        } catch as e
+            info .= ", can't open it: " e.Message
+        return info
+    }
     Progress(got) {
         if size > 0 {
             bar.Value := Min(1000, Round(got * 1000 / size))
@@ -7880,8 +7906,10 @@ UpdateHelper(url, ver, target, size, oldPid) {
                     return false
                 Sleep 100
             }
-            if whr.Status != 200
+            if whr.Status != 200 {
+                ULog("WinHttp status " whr.Status)
                 return false
+            }
             body := whr.ResponseBody                ; a byte array (SAFEARRAY of VT_UI1)
             n := body.MaxIndex() + 1
             p := NumGet(ComObjValue(body), 8 + A_PtrSize, "ptr")   ; SAFEARRAY.pvData
@@ -7889,8 +7917,12 @@ UpdateHelper(url, ver, target, size, oldPid) {
             f.RawWrite(p, n)
             f.Close()
             Progress(n)
-            return GoodExe(tmp)
-        }
+            if GoodExe(tmp)
+                return true
+            ULog("WinHttp: " FileInfo())
+            return false
+        } catch as e
+            ULog("WinHttp: " e.Message)
         return false
     }
 }

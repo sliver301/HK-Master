@@ -2302,41 +2302,67 @@ PadHasPause(key) {
 ; box, a document or a spreadsheet cell) is most likely a number you meant to type, so it types
 ; that number instead of running the button. On by default ([Numpad] Guard).
 PadTyping() {
-    static UIA := 0
+    static UIA := 0, focusCond := 0, slowHosts := Map()
     gti := Buffer(A_PtrSize = 8 ? 72 : 48, 0)
     NumPut("uint", gti.Size, gti)
     if !DllCall("GetGUIThreadInfo", "uint", 0, "ptr", gti)
         return false
     if NumGet(gti, 4, "uint") & 0x14                            ; a menu is open
         return false
-    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr")              ; a text caret: Win32 boxes, Word, Revit fields...
+    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr")              ; 1. a Windows text caret: classic boxes, Word...
         return true
     fg := DllCall("GetForegroundWindow", "ptr")
     if !fg || DllCall("IsHungAppWindow", "ptr", fg) || WinGetPID(fg) = DllCall("GetCurrentProcessId")
         return false                                            ; (UI Automation on our own window could hang)
-    el := 0
-    try {                                                       ; browsers and modern apps: ask UI Automation
-        if !UIA
+    hf := NumGet(gti, A_PtrSize = 8 ? 16 : 12, "ptr")           ; the window with the keyboard focus
+    ; 2. Ask UI Automation which element really has the keyboard focus. Apps built on WPF (Revit),
+    ;    WinUI or WebView2 (WhatsApp) only name their own panel, so look inside it for the element
+    ;    that has the focus. Typing = that element takes text; lists, buttons, links, read-only
+    ;    pages and drawing areas don't.
+    el := 0, inner := 0
+    try {
+        if !UIA {
             UIA := ComObject("{e22ad333-b25f-460c-83d0-0581107395c9}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
-        ; Chromium (Chrome, Edge, Electron apps) and Firefox switch their accessibility on only when
-        ; first asked, and until then show just the window (a Pane): ask again a moment later.
+            v := Buffer(24, 0), NumPut("ushort", 11, v, 0), NumPut("short", -1, v, 8)   ; VARIANT_TRUE
+            ComCall(23, UIA, "int", 30008, "ptr", v, "ptr*", &focusCond)               ; HasKeyboardFocus = true
+        }
+        ; Chromium (Chrome, Edge, WebView2, Electron) and Firefox switch their accessibility on only
+        ; when first asked, and until then show just the window: ask again a moment later.
         lazy := RegExMatch(WinGetClass(fg), "^(Chrome_WidgetWin|MozillaWindowClass)")
+            || (hf && RegExMatch(PadClassOf(hf), "^(Chrome_|MozillaWindowClass)"))
         loop lazy ? 6 : 1 {
             if el
                 ObjRelease(el), el := 0
             ComCall(8, UIA, "ptr*", &el)                        ; IUIAutomation::GetFocusedElement
             if !el
                 return false
+            if !PadUiaProp(el, 30008) && focusCond && !slowHosts.Has(hf) {   ; only names the panel: find the focus inside
+                inner := 0, t0 := A_TickCount
+                ComCall(5, el, "int", 4, "ptr", focusCond, "ptr*", &inner)   ; FindFirst(descendants)
+                if A_TickCount - t0 > 250                       ; a huge panel: don't search it again
+                    slowHosts[hf] := true
+                if inner
+                    ObjRelease(el), el := inner, inner := 0
+                else if !lazy && PadOpaqueBrowser(UIA, el) {     ; a web view that shows nothing inside
+                    ; (not in Chromium windows: there an empty answer means its accessibility is still waking up)
+                    ObjRelease(el), el := 0
+                    return true
+                }
+            }
             ct := PadUiaProp(el, 30003)                         ; ControlType
-            if ct != 50033                                      ; not just the window: done
+            if ct != 50033                                      ; more than just a panel: done
                 break
-            Sleep(60)
+            if A_Index < 6
+                Sleep(60)
         }
         hasVal := PadUiaProp(el, 30043)                         ; the Value pattern is there
         ro := hasVal ? PadUiaProp(el, 30046) : ""               ; ... and is read-only
+        edits := PadUiaProp(el, 30149)                          ; the TextEdit pattern: an editable text
         ObjRelease(el), el := 0
         if ct = 50004                                           ; Edit
             return !(hasVal && ro)
+        if edits = 1 && !(hasVal && ro)
+            return true
         if ct = 50030 || ct = 50029 || ct = 50003               ; Document, a spreadsheet cell, a combo box
             return hasVal && !ro
     } catch {
@@ -2344,6 +2370,45 @@ PadTyping() {
             try ObjRelease(el)
     }
     return false
+}
+
+PadClassOf(hw) {
+    try return WinGetClass("ahk_id " hw)
+    return ""
+}
+
+; A panel whose focus can't be seen because its content is a web view drawn without any
+; accessibility (Revit's search panel is one): count it as typing. Looks only two levels down
+; and only in small hosts, so a big window can't slow the key. Easy to drop: remove the one
+; call in PadTyping.
+PadOpaqueBrowser(UIA, el, depth := 2) {
+    static tc := 0
+    if !tc
+        ComCall(21, UIA, "ptr*", &tc)                           ; CreateTrueCondition (kept)
+    all := 0, n := 0, hit := false
+    try {
+        ComCall(6, el, "int", 2, "ptr", tc, "ptr*", &all)       ; FindAll(children)
+        if all
+            ComCall(3, all, "int*", &n)                         ; get_Length
+        if n <= 8 {                                             ; a small host, not a whole window
+            loop n {
+                it := 0
+                ComCall(4, all, "int", A_Index - 1, "ptr*", &it)
+                if !it
+                    continue
+                if RegExMatch(PadUiaProp(it, 30012), "i)WebBrowser|WebView")
+                    hit := true
+                else if depth > 1 && PadOpaqueBrowser(UIA, it, depth - 1)
+                    hit := true
+                ObjRelease(it)
+                if hit
+                    break
+            }
+        }
+    }
+    if all
+        ObjRelease(all)
+    return hit
 }
 
 ; One UI Automation property of an element (a number, true / false or text).
@@ -2387,11 +2452,13 @@ PadDown(id, *) {
         wasCritical := A_IsCritical                         ; (the check can wait a moment for a browser: the
         Critical                                            ;  key's release waits until it is done)
         typing := PadTyping()
-        Critical(wasCritical)
         if typing {
             st.held := true
             if PAD_DOWN.Has(id) && PAD_DOWN[id] = st
                 PAD_DOWN.Delete(id)                         ; (so a held key repeats like a normal one)
+        }
+        Critical(wasCritical)                               ; (only now: the release may run at once and must
+        if typing {                                         ;  find this press already settled)
             PadTypeKey(id)
             return
         }

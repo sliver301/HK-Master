@@ -3,7 +3,7 @@
 ## 2.2.6
 
 **New**
-- **Misclick Guard** (on by default): when the text cursor is in something you type into (a text box, a document, a browser field, a spreadsheet cell), the numpad keys type their numbers instead of running their buttons, even with Num Lock off. Turn it off at the top of the Numpad Dashboard tab. A web page with no text box selected still runs the buttons.
+- **Misclick Guard** (on by default): when the text cursor is in something you type into (a text box, a document, a browser field, a spreadsheet cell), the numpad keys type their numbers instead of running their buttons, even with Num Lock off. Turn it off at the top of the Numpad Dashboard tab. It works the same in every app, including WhatsApp and other apps built on web views: a web page or chat list with no text box selected still runs the buttons. In Revit, the whole Project Browser counts as a text box (Revit hides where the cursor is inside it); the drawing area runs the buttons.
 
 **Changed**
 - The numpad buttons are now called the **Numpad Dashboard** (Settings tab, Shortcuts page and the Num Lock notice).

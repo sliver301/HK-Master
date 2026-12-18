@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.5
+;@Ahk2Exe-SetVersion 2.2.6
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.5"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.6"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -65,6 +65,18 @@ if A_IsCompiled && A_Args.Length >= 2 && A_Args[1] = "/update" {
         Run('"' A_Args[2] '" /updated')
     else
         MsgBox("Could not update " A_Args[2] ".`nPlease download it again from GitHub.", "HK-Master", "Icon!")
+    ExitApp
+}
+; Update helper: the running copy, when the user presses Update, copies itself to Temp, starts
+; that copy as
+;   helper.exe /download "<url>" "<version>" "<exe to replace>" <expected size> <old pid>
+; and quits at once. So the old copy's keyboard and mouse hooks are gone before anything is
+; downloaded (a busy download used to stall them and lag the whole PC, scrolling most of all).
+; The helper shows a progress window, downloads, swaps the exe and starts the new version.
+if A_IsCompiled && A_Args.Length >= 6 && A_Args[1] = "/download" {
+    try Suspend(true)                          ; no hotkeys / hooks in the helper
+    try Hotkey("^!h", "Off")
+    UpdateHelper(A_Args[2], A_Args[3], A_Args[4], Integer("0" A_Args[5]), Integer("0" A_Args[6]))
     ExitApp
 }
 global UPDATED := false                        ; just updated: tray only, say so
@@ -103,27 +115,29 @@ global cfg := LoadConfig()
 global fs := {v: 0, acc: 0, last: 0, running: false, t0: 0, gen: 0, lastFwd: 0, real: false, probe: 0}   ; fast-scroll state
 global FS_LASTUNDER := Map()        ; exe -> window class last fast-scrolled over (for bug reports)
 FS_LASTUNDER.CaseSense := false
+; Globals the message handlers below read: set before any handler is registered, or a message
+; that arrives in between (a window moving at logon) hits an unset variable (UnsetError).
+global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
+global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
+global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
+global TB_H := 32                   ; its height (96-dpi units)
+global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
+global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
+global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
+global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
+global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 global PICBMP := Map()              ; our drawn pictures (buttons, cards...): control hwnd -> 32-bit bitmap with alpha
 global PICFIELD := Map()     ; drawn pictures that sit on a text box's colour, not the window's
 OnMessage(0x2B, PicDrawItem)        ; WM_DRAWITEM: paints them. Set before any window opens (install / update box)
-global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
 OnMessage(0x201, ScrollDown)        ; WM_LBUTTONDOWN on one of them: drag / jump
 OnMessage(0x201, LayeredClick)      ; light glass: a click through a label's see-through part still clicks it
 OnMessage(0x231, GlassMoveStart)     ; WM_ENTERSIZEMOVE: light glass goes plain while the window is dragged
 OnMessage(0x232, GlassMoveEnd)       ; WM_EXITSIZEMOVE: and frosted again when it is let go
 OnMessage(0x47, GlassShown)          ; WM_WINDOWPOSCHANGED: light glass labels paint at once when a window opens
 OnMessage(0x20A, ScrollWheel)       ; WM_MOUSEWHEEL over one of them: scroll its box
-global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
-global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
-global TB_H := 32                   ; its height (96-dpi units)
-global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
 OnMessage(0x83, TitledNcCalc)       ; WM_NCCALCSIZE: no Windows frame on those windows
 OnMessage(0x84, TitledHitTest)      ; WM_NCHITTEST: our title bar drags, the edges resize
-global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
-global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
 OnMessage(0x4E, CheckDraw)          ; WM_NOTIFY: NM_CUSTOMDRAW from those check boxes
-global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
-global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 ; Debug (set in the .ini under [General]): Debug=1 writes fastscroll-log.txt,
 ; DebugHoldMs=2000 pretends Shift is held that long after a glide starts (for testing).
 global FS_DEBUG := IniRead(INI, "General", "Debug", 0) = 1
@@ -154,6 +168,8 @@ global CALL_FIX := Map()       ; apps still to unmute (exe -> "0" sound / "1" mi
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
 ; Numpad buttons (SetupPad)
 global PAD_DOWN := Map()     ; key id -> {held, last} while the key is down
+global GUARD_SEEN := []      ; the last 10 dashboard key presses as the Misclick Guard saw them (ReportGuard)
+global GUARD_LAST := ""      ; what PadTyping saw on this press: the control type and class of the focus
 global PAD_TOG := Map()      ; toggle keys: id -> true when the next tap runs the second list
 global PAD_WEBWIN := Map()   ; keys whose websites close again: id -> the browser window they opened
 global PAD_RUN := Map()      ; id -> run number of a list with waits still running (pressing again stops it)
@@ -2078,7 +2094,7 @@ PadCloseAll(list, again) {
 }
 
 PadClone(p) {
-    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
+    c := {enabled: p.enabled, guard: p.guard, typeApps: p.typeApps.Clone(), notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
         c.keys[id] := PadKeyClone(key)
     return c
@@ -2087,6 +2103,11 @@ PadClone(p) {
 PadLoad() {
     p := {keys: Map()}
     p.enabled := Rd("Numpad", "Enabled", 1) = 1
+    p.guard := Rd("Numpad", "Guard", 1) = 1           ; Misclick Guard, on unless turned off
+    p.typeApps := []                                    ; apps where the keys always type numbers
+    for e in StrSplit(Rd("Numpad", "TypeApps", ""), "|")
+        if Trim(e) != ""
+            p.typeApps.Push(Trim(e))
     p.notice := Rd("Numpad", "Notice", 1) = 1
     p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
     p.leds := Rd("Numpad", "Leds", 1) = 1
@@ -2125,6 +2146,9 @@ PadSave(p) {
     try IniDelete(INI, "Numpad")
     IniWrite(1, INI, "Numpad", "Saved")
     IniWrite(p.enabled ? 1 : 0, INI, "Numpad", "Enabled")
+    IniWrite(p.guard ? 1 : 0, INI, "Numpad", "Guard")
+    if p.typeApps.Length
+        IniWrite(PadTypeAppsStr(p), INI, "Numpad", "TypeApps")
     IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
     IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
     IniWrite(p.leds ? 1 : 0, INI, "Numpad", "Leds")
@@ -2135,8 +2159,26 @@ PadSave(p) {
             IniWrite(PadJson(key), INI, "Numpad", "Key_" id)
 }
 
+PadTypeAppsStr(p) {
+    s := ""
+    for e in p.typeApps
+        s .= (s = "" ? "" : "|") e
+    return s
+}
+
+; The app in front is in the "Always type numbers" list.
+PadTypeApp() {
+    try {
+        exe := WinGetProcessName("A")
+        for e in cfg.pad.typeApps
+            if e = exe
+                return true
+    }
+    return false
+}
+
 PadSig(p) {
-    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
+    s := p.enabled "|" p.guard "|" PadTypeAppsStr(p) "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
     for id, key in p.keys
         if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
             s .= "`n" id "=" PadJson(key)
@@ -2284,6 +2326,8 @@ PadHot(name) {
         return cfg.pad.keys.Has(id) && PadHasPause(cfg.pad.keys[id])
     if PadEditing()
         return true
+    if cfg.pad.typeApps.Length && PadTypeApp()             ; an "Always type numbers" app: every key types
+        return true
     return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
 }
 
@@ -2295,6 +2339,156 @@ PadHasPause(key) {
     return false
 }
 
+; ---- Misclick Guard -------------------------------------------------------------
+; With Num Lock off, a numpad key pressed while you are typing (the keyboard focus is in a text
+; box, a document or a spreadsheet cell) is most likely a number you meant to type, so it types
+; that number instead of running the button. On by default ([Numpad] Guard).
+PadTyping() {
+    static UIA := 0, focusCond := 0, slowHosts := Map()
+    gti := Buffer(A_PtrSize = 8 ? 72 : 48, 0)
+    NumPut("uint", gti.Size, gti)
+    if !DllCall("GetGUIThreadInfo", "uint", 0, "ptr", gti)
+        return false
+    if NumGet(gti, 4, "uint") & 0x14                            ; a menu is open
+        return false
+    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr") {            ; 1. a Windows text caret: classic boxes, Word...
+        global GUARD_LAST := "a text caret"
+        return true
+    }
+    fg := DllCall("GetForegroundWindow", "ptr")
+    if !fg || DllCall("IsHungAppWindow", "ptr", fg) || WinGetPID(fg) = DllCall("GetCurrentProcessId")
+        return false                                            ; (UI Automation on our own window could hang)
+    hf := NumGet(gti, A_PtrSize = 8 ? 16 : 12, "ptr")           ; the window with the keyboard focus
+    ; 2. Ask UI Automation which element really has the keyboard focus. Apps built on WPF (Revit),
+    ;    WinUI or WebView2 (WhatsApp) only name their own panel, so look inside it for the element
+    ;    that has the focus. Typing = that element takes text; lists, buttons, links, read-only
+    ;    pages and drawing areas don't.
+    el := 0, inner := 0
+    try {
+        if !UIA {
+            UIA := ComObject("{e22ad333-b25f-460c-83d0-0581107395c9}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
+            v := Buffer(24, 0), NumPut("ushort", 11, v, 0), NumPut("short", -1, v, 8)   ; VARIANT_TRUE
+            ComCall(23, UIA, "int", 30008, "ptr", v, "ptr*", &focusCond)               ; HasKeyboardFocus = true
+        }
+        ; Chromium (Chrome, Edge, WebView2, Electron) and Firefox switch their accessibility on only
+        ; when first asked, and until then show just the window: ask again a moment later.
+        lazy := RegExMatch(WinGetClass(fg), "^(Chrome_WidgetWin|MozillaWindowClass)")
+            || (hf && RegExMatch(PadClassOf(hf), "^(Chrome_|MozillaWindowClass)"))
+        loop lazy ? 6 : 1 {
+            if el
+                ObjRelease(el), el := 0
+            ComCall(8, UIA, "ptr*", &el)                        ; IUIAutomation::GetFocusedElement
+            if !el
+                return false
+            if !PadUiaProp(el, 30008) && focusCond && !slowHosts.Has(hf) {   ; only names the panel: find the focus inside
+                inner := 0, t0 := A_TickCount
+                ComCall(5, el, "int", 4, "ptr", focusCond, "ptr*", &inner)   ; FindFirst(descendants)
+                if A_TickCount - t0 > 250                       ; a huge panel: don't search it again
+                    slowHosts[hf] := true
+                if inner
+                    ObjRelease(el), el := inner, inner := 0
+                else if !lazy && PadOpaqueBrowser(UIA, el) {     ; a web view that shows nothing inside
+                    global GUARD_LAST := "a web view with nothing readable inside"
+                    ; (not in Chromium windows: there an empty answer means its accessibility is still waking up)
+                    ObjRelease(el), el := 0
+                    return true
+                }
+            }
+            ct := PadUiaProp(el, 30003)                         ; ControlType
+            if ct != 50033                                      ; more than just a panel: done
+                break
+            if A_Index < 6
+                Sleep(60)
+        }
+        global GUARD_LAST := "type " ct " " PadUiaProp(el, 30012) " (" PadUiaProp(el, 30024) ")"
+        hasVal := PadUiaProp(el, 30043)                         ; the Value pattern is there
+        ro := hasVal ? PadUiaProp(el, 30046) : ""               ; ... and is read-only
+        edits := PadUiaProp(el, 30149)                          ; the TextEdit pattern: an editable text
+        ObjRelease(el), el := 0
+        if ct = 50004                                           ; Edit
+            return !(hasVal && ro)
+        if edits = 1 && !(hasVal && ro)
+            return true
+        if ct = 50030 || ct = 50029 || ct = 50003               ; Document, a spreadsheet cell, a combo box
+            return hasVal && !ro
+    } catch {
+        if el
+            try ObjRelease(el)
+    }
+    return false
+}
+
+PadClassOf(hw) {
+    try return WinGetClass("ahk_id " hw)
+    return ""
+}
+
+; A panel whose focus can't be seen because its content is a web view drawn without any
+; accessibility (Revit's search panel is one): count it as typing. Looks only two levels down
+; and only in small hosts, so a big window can't slow the key. Easy to drop: remove the one
+; call in PadTyping.
+PadOpaqueBrowser(UIA, el, depth := 2) {
+    static tc := 0
+    if !tc
+        ComCall(21, UIA, "ptr*", &tc)                           ; CreateTrueCondition (kept)
+    all := 0, n := 0, hit := false
+    try {
+        ComCall(6, el, "int", 2, "ptr", tc, "ptr*", &all)       ; FindAll(children)
+        if all
+            ComCall(3, all, "int*", &n)                         ; get_Length
+        if n <= 8 {                                             ; a small host, not a whole window
+            loop n {
+                it := 0
+                ComCall(4, all, "int", A_Index - 1, "ptr*", &it)
+                if !it
+                    continue
+                if RegExMatch(PadUiaProp(it, 30012), "i)WebBrowser|WebView")
+                    hit := true
+                else if depth > 1 && PadOpaqueBrowser(UIA, it, depth - 1)
+                    hit := true
+                ObjRelease(it)
+                if hit
+                    break
+            }
+        }
+    }
+    if all
+        ObjRelease(all)
+    return hit
+}
+
+; One UI Automation property of an element (a number, true / false or text).
+PadUiaProp(el, id) {
+    v := Buffer(24, 0)
+    ComCall(10, el, "int", id, "ptr", v)                        ; GetCurrentPropertyValue
+    vt := NumGet(v, 0, "ushort")
+    r := vt = 3 ? NumGet(v, 8, "int") : vt = 11 ? NumGet(v, 8, "short") != 0 : vt = 8 ? StrGet(NumGet(v, 8, "ptr")) : ""
+    DllCall("oleaut32\VariantClear", "ptr", v)
+    return r
+}
+
+; Remembers this press for "Report a wrong guess": no window titles, nothing typed.
+PadGuardSeen(typing) {
+    e := {time: FormatTime(, "HH:mm:ss"), exe: "?", win: "", focus: "", saw: GUARD_LAST, typed: typing}
+    try {
+        fg := WinExist("A")
+        e.exe := WinGetProcessName(fg), e.win := WinGetClass(fg)
+        if (hf := ControlGetFocus(fg))
+            e.focus := WinGetClass(hf)
+    }
+    GUARD_SEEN.Push(e)
+    if GUARD_SEEN.Length > 10
+        GUARD_SEEN.RemoveAt(1)
+}
+
+; Types what the key has on it, as if Num Lock were on.
+PadTypeKey(id) {
+    static chars := Map("Div", "/", "Mult", "*", "Sub", "-", "Add", "+", "Dot", ".")
+    if id = "Enter"
+        Send("{Enter}")
+    else
+        SendText(chars.Has(id) ? chars[id] : id)
+}
 ; Settings is in front on the Numpad page: a numpad key picks that key in the editor.
 PadEditing() => IsObject(PAD_UI) && PAD_UI.shown && SettingsGui && WinActive("ahk_id " SettingsGui.Hwnd)
 
@@ -2313,6 +2507,24 @@ PadDown(id, *) {
         st.held := true
         PAD_UI.pick.Call(id)
         return
+    }
+    always := PadTypeApp()                                  ; an "Always type numbers" app
+    if always || cfg.pad.guard {                            ; Misclick Guard: typing, so type the number
+        wasCritical := A_IsCritical                         ; (the check can wait a moment for a browser: the
+        Critical                                            ;  key's release waits until it is done)
+        global GUARD_LAST := always ? "always-type list" : ""
+        typing := always || PadTyping()
+        PadGuardSeen(typing)
+        if typing {
+            st.held := true
+            if PAD_DOWN.Has(id) && PAD_DOWN[id] = st
+                PAD_DOWN.Delete(id)                         ; (so a held key repeats like a normal one)
+        }
+        Critical(wasCritical)                               ; (only now: the release may run at once and must
+        if typing {                                         ;  find this press already settled)
+            PadTypeKey(id)
+            return
+        }
     }
     if !cfg.pad.keys.Has(id)
         return
@@ -3142,7 +3354,7 @@ PadLockShow() {
     if !used
         return
     if cfg.pad.lockNotice
-        PadNotice(on ? "Numpad: numbers" : "Numpad: buttons", on ? 0xE8EF : 0xE80A)
+        PadNotice(on ? "Numpad: numbers" : "Numpad Dashboard", on ? 0xE8EF : 0xE80A)
     if cfg.pad.leds
         PadLedWave(!on)
 }
@@ -3208,11 +3420,19 @@ PadPage(g, src) {
 
     ; ---- Left: the switch, the pad, the options ----
     mk := PanelMark(g)
-    SecHeader(g, "x20 y58 w150", "Numpad buttons")
+    SecHeader(g, "x20 y58 w150", "Numpad Dashboard")
     en := AddCheck(g, 175, 59, pad.enabled, "", 1, () => (pad.enabled := en.Value, PanelState(pAll, en.Value), ShowSegs()))
-    Muted(g.AddText("x20 y84 w290", "With Num Lock off, the keys are your buttons."))
+    g.SetFont("s9 bold")                                ; Misclick Guard: up top, where it is seen
+    guardCb := AddCheck(g, 20, 84, pad.guard, "Misclick Guard", 200, () => (pad.guard := guardCb.Value))
+    g.SetFont("s9 norm")
+    AddBtn(g, "x240 y80 w66 h24", "Report").OnEvent("Click", (*) => ReportGuard(g, (exe) => AddTypeApp(exe)))
+    g.AddText("x20 y110 w120", "Always type in:")
+    typeSum := g.AddText("x140 y110 w95", "")
+    typeSum.role := "muted"
+    AddBtn(g, "x240 y106 w66 h24", "Apps").OnEvent("Click", (*) => TypeAppsMenu())
+    ShowTypeApps()
     for kd in PAD_KEYS() {
-        x := 20 + (kd.c - 1) * 70, y := 110 + (kd.r - 1) * 70
+        x := 20 + (kd.c - 1) * 70, y := 136 + (kd.r - 1) * 70
         w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
         pic := g.AddText("x" x " y" y " w" w " h" h " +0xD +0x100", "")
         pic.GetPos(, , &pw, &ph)
@@ -3225,26 +3445,63 @@ PadPage(g, src) {
     }
     SetTimer(BtnHoverTick, 40)
 
-    g.AddText("x20 y478 w90", "Hold for")
+    g.AddText("x20 y500 w90", "Hold for")
     holdVals := [300, 400, 500, 700, 1000]
     holdSel := 2
     for i, v in holdVals
         if v = pad.holdMs
             holdSel := i
-    holdDd := DropBtn(g, "x110 y472 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
+    holdDd := DropBtn(g, "x110 y494 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
     holdDd.onPick := (b, *) => (pad.holdMs := holdVals[b.sel], Hint())
-    g.AddText("x20 y512 w90", "At startup")
+    g.AddText("x20 y532 w90", "At startup")
     startVals := ["keep", "numbers", "buttons"]
     startSel := pad.start = "numbers" ? 2 : pad.start = "buttons" ? 3 : 1
-    startDd := DropBtn(g, "x110 y506 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
+    startDd := DropBtn(g, "x110 y526 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
     startDd.onPick := (b, *) => (pad.start := startVals[b.sel])
-    noteCb := AddCheck(g, 20, 548, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
-    lockCb := AddCheck(g, 20, 574, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
-    ledCb := AddCheck(g, 20, 600, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
-    Muted(g.AddText("x20 y632 w290", "Keys with nothing to do keep their normal job."))
+    noteCb := AddCheck(g, 20, 564, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
+    lockCb := AddCheck(g, 20, 588, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
+    ledCb := AddCheck(g, 20, 612, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
+    Muted(g.AddText("x20 y640 w290", "Keys with nothing to do keep their normal job."))
+
+    ; "Always type numbers" apps: the line shows them, the Apps menu adds and removes.
+    ShowTypeApps() {
+        n := pad.typeApps.Length
+        typeSum.Value := n = 0 ? "no apps" : n = 1 ? pad.typeApps[1] : pad.typeApps[1] " +" (n - 1)
+    }
+    TypeAppsMenu() {
+        m := Menu()
+        m.Add("Keys always type numbers in:", (*) => 0)
+        m.Disable("Keys always type numbers in:")
+        for e in pad.typeApps {
+            m.Add(e, RemoveTypeApp)
+            m.Check(e)
+        }
+        if !pad.typeApps.Length {
+            m.Add("(none yet)", (*) => 0)
+            m.Disable("(none yet)")
+        }
+        m.Add()
+        m.Add("Add an app...", (*) => ChooseApp(g, AddTypeApp))
+        m.Show()
+    }
+    RemoveTypeApp(exe, *) {
+        for i, e in pad.typeApps
+            if e = exe {
+                pad.typeApps.RemoveAt(i)
+                break
+            }
+        ShowTypeApps()
+    }
+    AddTypeApp(exe) {
+        for e in pad.typeApps
+            if e = exe
+                return
+        pad.typeApps.Push(exe)
+        ShowTypeApps()
+    }
 
     ; ---- Right: the editor ----
-    edSep := g.AddText("x310 y58 w1 h590"), edSep.role := "line"
+    edSep := g.AddText("x310 y58 w1 h600"), edSep.role := "line"
     g.SetFont("s10 bold")
     title := g.AddText("x330 y58 w300", "")
     g.SetFont("s9 norm")
@@ -3947,7 +4204,7 @@ PadAnyUsed() {
 ;  Tray
 ; =============================================================================
 SetupTray() {
-    A_IconTip := APP_NAME
+    A_IconTip := APP_NAME " " APP_VERSION
     m := A_TrayMenu
     m.Delete()
     m.Add("Settings...`tCtrl+Alt+H", ShowSettings)
@@ -3975,7 +4232,7 @@ UpdateTrayIcon() {
     } else {
         try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (CALL_DEAF != "" ? "-deaf" : MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
-    A_IconTip := APP_NAME (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
+    A_IconTip := APP_NAME " " APP_VERSION (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
     TrayPin(CALL_DEAF != "" || MIC_MUTED)
 }
 
@@ -4071,7 +4328,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Numpad", "Scrolling", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Numpad Dashboard", "Scrolling", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -4257,7 +4514,7 @@ ShowSettings(*) {
         , "Start with Windows", 400, (*) => SetStartup(startEn.Value))   ; takes effect at once
     if !InstalledHere() {                                ; a portable copy can't start with Windows
         startEn.Enabled := false
-        Muted(g.AddText("x42 y315 w380", "Install the app to use this."))
+        Muted(g.AddText("x70 y315 w352", "Install the app to use this."))
     }
 
     SecHeader(g, "x20 y370 w400", "Install")
@@ -4805,7 +5062,7 @@ ShortcutGuide(g) {
     c := col[2]
     rightMk := PanelMark(sg)                           ; the right column follows the right edge (PlaceGuide)
     if cfg.pad.enabled && PadAnyUsed() {
-        Header(c, "Numpad  (Num Lock off)")
+        Header(c, "Numpad Dashboard  (Num Lock off)")
         PadGuideGrid(sg, c)
     }
     Header(c, "Text shortcuts")
@@ -6219,7 +6476,7 @@ PicDrawItem(wParam, lParam, msg, hwnd) {
 }
 
 ; Our check boxes (AddCheck): Windows still runs them (click, keyboard, .Value), but we paint
-; them, so the tick box takes the accent colour like the switches. NM_CUSTOMDRAW, before Windows
+; them as toggle switches in the accent colour (CheckBitmap). NM_CUSTOMDRAW, before Windows
 ; paints: window colour, then our picture blended on top (as PicDrawItem), and tell Windows to
 ; skip its own drawing (CDRF_SKIPDEFAULT).
 CheckDraw(wParam, lParam, msg, hwnd) {
@@ -6251,25 +6508,27 @@ CheckDraw(wParam, lParam, msg, hwnd) {
     return 4                                                    ; CDRF_SKIPDEFAULT
 }
 
-; A rounded tick box: ticked = accent fill with a tick, not ticked = outlined box (text colour
-; under the mouse), greyed out = line colour.
+; A toggle switch (a pill with a knob), the same picture as ToggleSwitch: on = accent pill with
+; the knob on the right, off = outlined pill with the knob on the left (text colour under the
+; mouse), greyed out = line colour.
 CheckBitmap(pw, ph, on, hot, dis) {
     t := ThemeColors()
-    k := A_ScreenDPI / 96
-    w := pw / k, h := ph / k
-    sz := Min(w, h), x := (w - sz) / 2, y := (h - sz) / 2
     cv := Gp_Canvas(pw, ph, t.bg, true)
-    if on {
-        Gp_Round(cv, x, y, sz, sz, 4, dis ? t.line : (hot ? t.priHot : t.pri))
-        tc := dis ? t.muted : t.priText
-        Gp_Line(cv, x + sz * 0.24, y + sz * 0.52, x + sz * 0.42, y + sz * 0.70, tc, 1.7)
-        Gp_Line(cv, x + sz * 0.42, y + sz * 0.70, x + sz * 0.76, y + sz * 0.32, tc, 1.7)
-    } else {
-        bw := Round(cv.k) / cv.k                                ; outline = whole pixels
-        Gp_Round(cv, x, y, sz, sz, 4, dis ? t.line : (hot ? t.fg : t.muted))
-        Gp_Round(cv, x + bw, y + bw, sz - 2 * bw, sz - 2 * bw, 4 - bw, t.field)
-    }
+    SwitchPaint(cv, pw / cv.k, ph / cv.k, on, hot, dis)
     return Gp_Done(cv)
+}
+
+SwitchPaint(cv, w, h, on, hot, dis) {
+    t := ThemeColors()
+    if on {
+        Gp_Round(cv, 0, 0, w, h, h / 2, dis ? t.line : (hot ? t.priHot : t.pri))
+        Gp_Round(cv, w - h + 4, 4, h - 8, h - 8, (h - 8) / 2, dis ? t.muted : t.priText)
+    } else {
+        edge := dis ? t.line : (hot ? t.fg : t.muted)
+        Gp_Round(cv, 0, 0, w, h, h / 2, edge)
+        Gp_Round(cv, 1.5, 1.5, w - 3, h - 3, h / 2 - 1.5, t.field)
+        Gp_Round(cv, 5, 5, h - 10, h - 10, (h - 10) / 2, edge)
+    }
 }
 
 BtnBitmap(pw, ph, text, hot, dis, primary, chevron := false) {
@@ -7037,15 +7296,7 @@ ToggleSwitchDraw(b, hot := false) {
     use := b.canUse.Call()
     on := use && b.getOn.Call()
     cv := Gp_Canvas(b.px, b.py, t.bg, true)
-    if on {                                                    ; on: accent pill, knob on the right
-        Gp_Round(cv, 0, 0, w, h, h / 2, hot ? t.priHot : t.pri)
-        Gp_Round(cv, w - h + 4, 4, h - 8, h - 8, (h - 8) / 2, t.priText)
-    } else {                                                   ; off: outlined pill, knob on the left
-        edge := use ? (hot ? t.fg : t.muted) : t.line
-        Gp_Round(cv, 0, 0, w, h, h / 2, edge)
-        Gp_Round(cv, 1.5, 1.5, w - 3, h - 3, h / 2 - 1.5, t.field)
-        Gp_Round(cv, 5, 5, h - 10, h - 10, (h - 10) / 2, edge)
-    }
+    SwitchPaint(cv, w, h, on, hot, !use)
     SetBitmap(b, Gp_Done(cv))
     try {
         b.lbl.Text := use ? b.label : b.labelOff
@@ -7174,12 +7425,18 @@ SecHeader(win, opts, text) {
     win.SetFont("s9 norm")
 }
 
-; A check box whose label is a separate text, because themed check boxes ignore the text
-; colour (black text on a dark window). Clicking the label toggles the box.
+; An on / off switch: a real check box (so clicks, the keyboard and .Value work as before) that
+; we paint as a pill-shaped toggle switch (CheckDraw). Its label is a separate text, because
+; themed check boxes ignore the text colour (black text on a dark window). Clicking the label
+; flips it. x, y, w are where a 16 px tick box and its label used to be: the switch is centred on
+; the same line and the label keeps its right edge (wider only if its words need it).
 AddCheck(win, x, y, checked, label, w := 400, onChange := 0) {
-    cb := win.AddCheckbox("x" x " y" (y + 1) " w16 h16 Checked" (checked ? 1 : 0))
-    CHECKS[cb.Hwnd] := 1                                ; drawn by us (CheckDraw), in the accent colour
-    lbl := win.AddText("x" (x + 22) " y" y " w" w, label)
+    cb := win.AddCheckbox("x" x " y" (y - 1) " w40 h20 Checked" (checked ? 1 : 0))
+    CHECKS[cb.Hwnd] := 1                                ; drawn by us (CheckDraw), as a switch
+    lw := w - 28
+    if label != ""
+        lw := Max(lw, Ceil(Gp_TextWidth(label, 12)) + 4)
+    lbl := win.AddText("x" (x + 50) " y" y " w" Max(lw, 1), label)
     lbl.OnEvent("Click", (*) => (cb.Enabled ? (cb.Value := !cb.Value, onChange ? onChange() : 0) : 0))   ; not while greyed
     if onChange
         cb.OnEvent("Click", (*) => onChange())
@@ -7516,6 +7773,50 @@ ReportScroll(exe, onCanvasRemoved := 0) {
 ; Like NeedsRealWheel, for an exe name (no window needed).
 NeedsRealWheelExe(exe) => InStr(exe, "Foxit") = 1 || cfg.fs.realMap.Has(exe) || exe = "WhatsApp.Root.exe"
 
+; "Report a wrong guess" (Numpad Dashboard page): the last numpad presses as the Misclick Guard saw
+; them; pick the wrong one, say what it should have done, and a GitHub issue opens filled in.
+; onAlways(exe) adds the app to the page's "Always type numbers" list.
+ReportGuard(owner, onAlways := 0) {
+    if !GUARD_SEEN.Length {
+        AppDialog("No numpad presses yet.`nPress the key in the app where it guessed`nwrong, then come back and press Report.", ["OK"], "Report a wrong guess")
+        return
+    }
+    m := Menu()
+    m.Add("Which press was wrong?", (*) => 0)
+    m.Disable("Which press was wrong?")
+    m.Add()
+    i := GUARD_SEEN.Length
+    while i >= 1 {
+        e := GUARD_SEEN[i]
+        m.Add("&" (GUARD_SEEN.Length - i + 1) "   " e.time "   " e.exe "   " (e.typed ? "typed the number" : "ran the button"), ReportGuardPick.Bind(e))   ; numbered: two presses in one second stay two items
+        i--
+    }
+    m.Show()
+
+    ReportGuardPick(e, *) {
+        should := e.typed ? "run the button" : "type the number"
+        r := AppDialog("In " e.exe " it " (e.typed ? "typed the number." : "ran the button.") "`nShould it have " (e.typed ? "run the button" : "typed the number") " instead?", ["Yes", "Cancel"], "Report a wrong guess")
+        if r != "Yes"
+            return
+        btns := ["Open report", "Cancel"]
+        keep := Map()
+        if !e.typed && onAlways {
+            btns.InsertAt(2, "Always type")
+            keep["Always type"] := () => (onAlways.Call(e.exe)
+                , AppDialog("✔  " e.exe " is in the list.`nPress Apply to keep it.", ["OK"], "Report a wrong guess"))
+        }
+        r := AppDialog("Send a report? It opens on GitHub`nin your browser, filled in for you to check."
+            . (!e.typed && onAlways ? "`nOr always type numbers in " e.exe "." : ""), btns, "Report a wrong guess", {keepOpen: keep})
+        if r != "Open report"
+            return
+        info := "- HK-Master: " APP_VERSION (A_IsCompiled ? "" : " (script)") "`n- Windows: " A_OSVersion
+            . "`n- App: " e.exe "`n- Window: " e.win "`n- Focus window: " e.focus "`n- The guard saw: " e.saw
+            . "`n- It " (e.typed ? "typed the number" : "ran the button") "; it should have " should "."
+        body := "Where was the cursor (a text box, a list, a drawing area...)?`n`n`n---`n" info
+        Run("https://github.com/sliver301/HK-Master/issues/new?title=" UriEncode("Misclick Guard: " e.exe) "&body=" UriEncode(body))
+    }
+}
+
 OpenIssue(exe := "", note := "") {
     info := "- HK-Master: " APP_VERSION (A_IsCompiled ? "" : " (script)") "`n- Windows: " A_OSVersion
     if exe != "" {
@@ -7660,12 +7961,13 @@ CheckForUpdates(manual := false) {
         if !manual && IniRead(INI, "State", "SkipVersion", "") = latest
             return                                          ; the user chose "Skip Version"
         url := RegExMatch(body, '"browser_download_url"\s*:\s*"([^"]*/HK-Master[^"/]*\.exe)"', &u) ? u[1] : ""
+        size := url != "" && RegExMatch(body, '"size"\s*:\s*(\d+)[^{}]*?"browser_download_url"\s*:\s*"\Q' url '\E"', &z) ? Integer(z[1]) : 0     ; for the progress bar
         notes := RegExMatch(body, '"body"\s*:\s*"((?:[^"\\]++|\\.)*+)"', &nb) ? NotesText(JsonUnescape(nb[1])) : ""
-        OfferUpdate(latest, url, notes)
+        OfferUpdate(latest, url, notes, size)
     }
 }
 
-OfferUpdate(latest, url, notesText := "") {
+OfferUpdate(latest, url, notesText := "", size := 0) {
     page := "https://github.com/sliver301/HK-Master/releases/tag/v" latest
     r := AppDialog("A new version is available: " latest "`nYou have " APP_VERSION "."
         , ["Update", "What's New", "Not Now", "Skip Version"], APP_NAME " update"
@@ -7681,7 +7983,7 @@ OfferUpdate(latest, url, notesText := "") {
         Run(RELEASES_URL)
         return
     }
-    DoUpdate(url, latest)
+    DoUpdate(url, latest, size)
 }
 
 ; A JSON string's escapes (\n, \", \u00e9...) turned back into text.
@@ -7719,27 +8021,197 @@ NotesText(md) {
     return Trim(t, "`r`n")
 }
 
-; Download the new exe to Temp, check it is a real program, then hand over to it
-; (see "/update" at the top of the script): it replaces this exe and starts again.
-DoUpdate(url, ver) {
-    tmp := A_Temp "\HK-Master-" ver ".exe"
-    TrayTip("Downloading version " ver "...", APP_NAME, "Iconi Mute")
-    ok := false
+; Hand the update to a helper copy of this exe in Temp (see "/download" at the top of the
+; script and UpdateHelper) and quit at once: the helper shows a progress window, downloads,
+; replaces this exe and starts the new version.
+DoUpdate(url, ver, size := 0) {
+    helper := A_Temp "\HK-Master-updater.exe"
     try {
-        Download(url, tmp)
-        f := FileOpen(tmp, "r")
-        ok := f.Length > 300000 && f.ReadUShort() = 0x5A4D      ; "MZ" = a Windows program
-        f.Close()
-    }
-    if !ok {
-        try FileDelete(tmp)
-        if AppDialog("The download failed.", ["Open download page", "Close"]) = "Open download page"
+        FileCopy(A_ScriptFullPath, helper, 1)
+    } catch {
+        if AppDialog("Could not start the update.", ["Open download page", "Close"]) = "Open download page"
             Run(RELEASES_URL)
         return
     }
     FS_Stop()
-    Run('"' tmp '" /update "' A_ScriptFullPath '"')
+    Run('"' helper '" /download "' url '" "' ver '" "' A_ScriptFullPath '" ' size ' ' DllCall("GetCurrentProcessId"))
     ExitApp
+}
+
+; The update helper (see "/download" at the top of the script). Runs in its own process with no
+; hotkeys. Waits for the old copy to quit, downloads with a progress bar, replaces the exe and
+; starts it. On failure or Cancel it starts the old version again.
+UpdateHelper(url, ver, target, size, oldPid) {
+    tmp := A_Temp "\HK-Master-" ver ".exe"
+    try FileDelete(tmp)
+    cancelled := false
+    g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "HK-Master update")
+    g.MarginX := 24, g.MarginY := 20
+    g.SetFont("s10", "Segoe UI")
+    g.AddText("w340", "Downloading HK-Master " ver "...")
+    bar := g.AddProgress("w340 h14 Range0-1000")
+    g.SetFont("s9", "Segoe UI")
+    info := g.AddText("w340 cGray", "Starting...")
+    btn := g.AddButton("x264 w100 h30", "Cancel")
+    btn.OnEvent("Click", (*) => cancelled := true)
+    g.OnEvent("Close", (*) => cancelled := true)
+    g.OnEvent("Escape", (*) => cancelled := true)
+    g.Show()
+    if size <= 0                                   ; size unknown: a bar that just moves
+        bar.Opt("+0x8"), SendMessage(0x40A, 1, 30, bar)   ; PBS_MARQUEE, PBM_SETMARQUEE
+    Status(t) => (info.Value := t)
+    Mb(n) => Format("{:.1f}", n / 1048576)
+
+    ; 1) The old copy is closing (it quit right after starting this helper).
+    if oldPid
+        ProcessWaitClose(oldPid, 10)
+
+    ; 2) Download. curl.exe (in Windows 10 1803 and later) first: it runs in its own process and
+    ;    the bar follows the file as it grows. Then AutoHotkey's Download(), which goes through
+    ;    Windows' Internet settings (a proxy set there). WinHttp only when there is no curl.
+    ;    Short connect timeouts: a network that blocks GitHub gets the "download it yourself" box
+    ;    in about half a minute, not after minutes of waiting.
+    ok := false
+    curl := A_WinDir "\System32\curl.exe"
+    hasCurl := FileExist(curl)
+    if hasCurl && !cancelled {
+        pid := 0
+        try Run('"' curl '" -L -f -s -S --connect-timeout 10 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        hp := pid ? DllCall("OpenProcess", "uint", 0x1000, "int", 0, "uint", pid, "ptr") : 0   ; to read its exit code
+        if pid {
+            while ProcessExist(pid) && !cancelled {
+                got := 0
+                try got := FileGetSize(tmp)
+                Progress(got)
+                Sleep 100
+            }
+            if cancelled
+                try ProcessClose(pid)
+            ok := !cancelled && GoodExe(tmp)
+            code := -1
+            if hp
+                DllCall("GetExitCodeProcess", "ptr", hp, "uint*", &code), DllCall("CloseHandle", "ptr", hp)
+            if !ok && !cancelled
+                ULog("curl exit code " code ", " FileInfo())     ; codes: curl.se/libcurl/c/libcurl-errors.html
+        }
+    } else if !hasCurl
+        ULog("no curl.exe")
+    if !ok && !cancelled && !hasCurl {
+        Status("Trying another way...")
+        ok := WinHttpGet()
+    }
+    if !ok && !cancelled {
+        Status("Trying another way...")
+        try Download(url, tmp)                    ; blocks this window a moment; no hooks here to lag
+        catch as e
+            ULog("Download(): " e.Message " " e.Extra)
+        ok := !cancelled && GoodExe(tmp)
+        if !ok && !cancelled
+            ULog("Download(): " FileInfo())
+    }
+    if cancelled || !ok {
+        try FileDelete(tmp)
+        g.Destroy()
+        StartTarget("")
+        if !cancelled && MsgBox("The download of HK-Master " ver " failed.`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+        return
+    }
+
+    ; 3) Replace the old exe (it may take a moment to unlock) and start the new version.
+    bar.Opt("-0x8"), bar.Value := 1000
+    Status("Installing...")
+    btn.Enabled := false
+    copied := false
+    Loop 50 {
+        try {
+            FileCopy(tmp, target, 1)
+            copied := true
+            break
+        }
+        Sleep 200
+    }
+    try FileDelete(tmp)
+    g.Destroy()
+    if copied
+        StartTarget("/updated")
+    else {
+        StartTarget("")
+        if MsgBox("Could not replace " target ".`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+    }
+    return
+
+    ; Why a download failed, in error-log.txt (the settings folder), so it can be looked into.
+    ULog(msg) {
+        try FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") "  HK-Master " APP_VERSION "  update to " ver ": " msg
+            . "  [" A_OSVersion "]`n", DATA_DIR "\error-log.txt", "UTF-8")
+    }
+    FileInfo() {                                    ; what landed in Temp (an antivirus may have removed it)
+        if !FileExist(tmp)
+            return "no file in Temp"
+        info := "file " FileGetSize(tmp) " bytes (expected " size ")"
+        try {
+            f := FileOpen(tmp, "r"), info .= f.ReadUShort() = 0x5A4D ? ", is a program" : ", not a program", f.Close()
+        } catch as e
+            info .= ", can't open it: " e.Message
+        return info
+    }
+    Progress(got) {
+        if size > 0 {
+            bar.Value := Min(1000, Round(got * 1000 / size))
+            Status(Mb(got) " of " Mb(size) " MB")
+        } else
+            Status(Mb(got) " MB")
+    }
+    StartTarget(arg) {
+        try Run('"' target '"' (arg != "" ? " " arg : ""))
+    }
+    GoodExe(path) {                                 ; a whole Windows program ("MZ"), not an error page
+        try {
+            f := FileOpen(path, "r")
+            good := f.Length > 300000 && (size <= 0 || f.Length = size) && f.ReadUShort() = 0x5A4D
+            f.Close()
+            return good
+        }
+        return false
+    }
+    WinHttpGet() {                                  ; async, so the window keeps answering
+        try {
+            whr := ComObject("WinHttp.WinHttpRequest.5.1")
+            try whr.Option[9] := 0x2A00             ; TLS 1.2 + 1.3 (older Windows 10: 1.2 only)
+            catch
+                try whr.Option[9] := 0x0A00
+            whr.SetTimeouts(10000, 10000, 15000, 60000)
+            whr.Open("GET", url, true)
+            whr.SetRequestHeader("User-Agent", "HK-Master")
+            whr.Send()
+            while !whr.WaitForResponse(0) {
+                if cancelled
+                    return false
+                Sleep 100
+            }
+            if whr.Status != 200 {
+                ULog("WinHttp status " whr.Status)
+                return false
+            }
+            body := whr.ResponseBody                ; a byte array (SAFEARRAY of VT_UI1)
+            n := body.MaxIndex() + 1
+            p := NumGet(ComObjValue(body), 8 + A_PtrSize, "ptr")   ; SAFEARRAY.pvData
+            f := FileOpen(tmp, "w")
+            f.RawWrite(p, n)
+            f.Close()
+            Progress(n)
+            if GoodExe(tmp)
+                return true
+            ULog("WinHttp: " FileInfo())
+            return false
+        } catch as e
+            ULog("WinHttp: " e.Message)
+        return false
+    }
 }
 
 ; Adds HK-Master to Windows Settings > Apps (this user only), with an Uninstall button.

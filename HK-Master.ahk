@@ -115,27 +115,29 @@ global cfg := LoadConfig()
 global fs := {v: 0, acc: 0, last: 0, running: false, t0: 0, gen: 0, lastFwd: 0, real: false, probe: 0}   ; fast-scroll state
 global FS_LASTUNDER := Map()        ; exe -> window class last fast-scrolled over (for bug reports)
 FS_LASTUNDER.CaseSense := false
+; Globals the message handlers below read: set before any handler is registered, or a message
+; that arrives in between (a window moving at logon) hits an unset variable (UnsetError).
+global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
+global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
+global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
+global TB_H := 32                   ; its height (96-dpi units)
+global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
+global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
+global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
+global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
+global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 global PICBMP := Map()              ; our drawn pictures (buttons, cards...): control hwnd -> 32-bit bitmap with alpha
 global PICFIELD := Map()     ; drawn pictures that sit on a text box's colour, not the window's
 OnMessage(0x2B, PicDrawItem)        ; WM_DRAWITEM: paints them. Set before any window opens (install / update box)
-global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
 OnMessage(0x201, ScrollDown)        ; WM_LBUTTONDOWN on one of them: drag / jump
 OnMessage(0x201, LayeredClick)      ; light glass: a click through a label's see-through part still clicks it
 OnMessage(0x231, GlassMoveStart)     ; WM_ENTERSIZEMOVE: light glass goes plain while the window is dragged
 OnMessage(0x232, GlassMoveEnd)       ; WM_EXITSIZEMOVE: and frosted again when it is let go
 OnMessage(0x47, GlassShown)          ; WM_WINDOWPOSCHANGED: light glass labels paint at once when a window opens
 OnMessage(0x20A, ScrollWheel)       ; WM_MOUSEWHEEL over one of them: scroll its box
-global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
-global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
-global TB_H := 32                   ; its height (96-dpi units)
-global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
 OnMessage(0x83, TitledNcCalc)       ; WM_NCCALCSIZE: no Windows frame on those windows
 OnMessage(0x84, TitledHitTest)      ; WM_NCHITTEST: our title bar drags, the edges resize
-global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
-global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
 OnMessage(0x4E, CheckDraw)          ; WM_NOTIFY: NM_CUSTOMDRAW from those check boxes
-global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
-global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 ; Debug (set in the .ini under [General]): Debug=1 writes fastscroll-log.txt,
 ; DebugHoldMs=2000 pretends Shift is held that long after a glide starts (for testing).
 global FS_DEBUG := IniRead(INI, "General", "Debug", 0) = 1

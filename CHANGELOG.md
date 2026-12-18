@@ -4,6 +4,8 @@
 
 **New**
 - **Misclick Guard** (on by default): when the text cursor is in something you type into (a text box, a document, a browser field, a spreadsheet cell), the numpad keys type their numbers instead of running their buttons, even with Num Lock off. Turn it off at the top of the Numpad Dashboard tab. It works the same in every app, including WhatsApp and other apps built on web views: a web page or chat list with no text box selected still runs the buttons. In Revit, the whole Project Browser counts as a text box (Revit hides where the cursor is inside it); the drawing area runs the buttons.
+- **Always type in**: next to the Misclick Guard switch, the **Apps** button keeps a list of apps where the numpad always types numbers and never runs a button, even with the guard off.
+- **Report a wrong guess**: the **Report** button next to the switch lists your last numpad presses (time, app, and whether it typed or ran the button). Pick the one it got wrong and a GitHub issue opens, filled in with what the guard saw (no window titles or typed text), for you to check and send. When it ran a button where you were typing, it can also add that app to the Always type list.
 
 **Changed**
 - The numpad buttons are now called the **Numpad Dashboard** (Settings tab, Shortcuts page and the Num Lock notice).
@@ -13,6 +15,7 @@
 - If the download fails, the reason (curl's error code, whether the file arrived, or whether something such as an antivirus removed it) is written to `error-log.txt` in the settings folder.
 - These changes take effect from the next update after 2.2.6, because the version you already have does the update to 2.2.6.
 - The tray icon's tooltip shows the version (like "HK-Master 2.2.6").
+- A quick numpad press could sometimes run its button and lose the first digit; fixed.
 - Fixed an occasional "This global variable has not been assigned a value [LAYERED]" error right after HK-Master started (a window message arrived before the app was ready for it).
 
 ## 2.2.5

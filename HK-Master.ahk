@@ -168,6 +168,8 @@ global CALL_FIX := Map()       ; apps still to unmute (exe -> "0" sound / "1" mi
 global EGG := {hwnd: 0, ctrl: 0, p: 0, last: 0, dt: 40, cols: [], drawn: false}   ; the portal easter egg (EggTick)
 ; Numpad buttons (SetupPad)
 global PAD_DOWN := Map()     ; key id -> {held, last} while the key is down
+global GUARD_SEEN := []      ; the last 10 dashboard key presses as the Misclick Guard saw them (ReportGuard)
+global GUARD_LAST := ""      ; what PadTyping saw on this press: the control type and class of the focus
 global PAD_TOG := Map()      ; toggle keys: id -> true when the next tap runs the second list
 global PAD_WEBWIN := Map()   ; keys whose websites close again: id -> the browser window they opened
 global PAD_RUN := Map()      ; id -> run number of a list with waits still running (pressing again stops it)
@@ -2092,7 +2094,7 @@ PadCloseAll(list, again) {
 }
 
 PadClone(p) {
-    c := {enabled: p.enabled, guard: p.guard, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
+    c := {enabled: p.enabled, guard: p.guard, typeApps: p.typeApps.Clone(), notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
         c.keys[id] := PadKeyClone(key)
     return c
@@ -2102,6 +2104,10 @@ PadLoad() {
     p := {keys: Map()}
     p.enabled := Rd("Numpad", "Enabled", 1) = 1
     p.guard := Rd("Numpad", "Guard", 1) = 1           ; Misclick Guard, on unless turned off
+    p.typeApps := []                                    ; apps where the keys always type numbers
+    for e in StrSplit(Rd("Numpad", "TypeApps", ""), "|")
+        if Trim(e) != ""
+            p.typeApps.Push(Trim(e))
     p.notice := Rd("Numpad", "Notice", 1) = 1
     p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
     p.leds := Rd("Numpad", "Leds", 1) = 1
@@ -2141,6 +2147,8 @@ PadSave(p) {
     IniWrite(1, INI, "Numpad", "Saved")
     IniWrite(p.enabled ? 1 : 0, INI, "Numpad", "Enabled")
     IniWrite(p.guard ? 1 : 0, INI, "Numpad", "Guard")
+    if p.typeApps.Length
+        IniWrite(PadTypeAppsStr(p), INI, "Numpad", "TypeApps")
     IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
     IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
     IniWrite(p.leds ? 1 : 0, INI, "Numpad", "Leds")
@@ -2151,8 +2159,26 @@ PadSave(p) {
             IniWrite(PadJson(key), INI, "Numpad", "Key_" id)
 }
 
+PadTypeAppsStr(p) {
+    s := ""
+    for e in p.typeApps
+        s .= (s = "" ? "" : "|") e
+    return s
+}
+
+; The app in front is in the "Always type numbers" list.
+PadTypeApp() {
+    try {
+        exe := WinGetProcessName("A")
+        for e in cfg.pad.typeApps
+            if e = exe
+                return true
+    }
+    return false
+}
+
 PadSig(p) {
-    s := p.enabled "|" p.guard "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
+    s := p.enabled "|" p.guard "|" PadTypeAppsStr(p) "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
     for id, key in p.keys
         if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
             s .= "`n" id "=" PadJson(key)
@@ -2300,6 +2326,8 @@ PadHot(name) {
         return cfg.pad.keys.Has(id) && PadHasPause(cfg.pad.keys[id])
     if PadEditing()
         return true
+    if cfg.pad.typeApps.Length && PadTypeApp()             ; an "Always type numbers" app: every key types
+        return true
     return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
 }
 
@@ -2323,8 +2351,10 @@ PadTyping() {
         return false
     if NumGet(gti, 4, "uint") & 0x14                            ; a menu is open
         return false
-    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr")              ; 1. a Windows text caret: classic boxes, Word...
+    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr") {            ; 1. a Windows text caret: classic boxes, Word...
+        global GUARD_LAST := "a text caret"
         return true
+    }
     fg := DllCall("GetForegroundWindow", "ptr")
     if !fg || DllCall("IsHungAppWindow", "ptr", fg) || WinGetPID(fg) = DllCall("GetCurrentProcessId")
         return false                                            ; (UI Automation on our own window could hang)
@@ -2358,6 +2388,7 @@ PadTyping() {
                 if inner
                     ObjRelease(el), el := inner, inner := 0
                 else if !lazy && PadOpaqueBrowser(UIA, el) {     ; a web view that shows nothing inside
+                    global GUARD_LAST := "a web view with nothing readable inside"
                     ; (not in Chromium windows: there an empty answer means its accessibility is still waking up)
                     ObjRelease(el), el := 0
                     return true
@@ -2369,6 +2400,7 @@ PadTyping() {
             if A_Index < 6
                 Sleep(60)
         }
+        global GUARD_LAST := "type " ct " " PadUiaProp(el, 30012) " (" PadUiaProp(el, 30024) ")"
         hasVal := PadUiaProp(el, 30043)                         ; the Value pattern is there
         ro := hasVal ? PadUiaProp(el, 30046) : ""               ; ... and is read-only
         edits := PadUiaProp(el, 30149)                          ; the TextEdit pattern: an editable text
@@ -2435,6 +2467,20 @@ PadUiaProp(el, id) {
     return r
 }
 
+; Remembers this press for "Report a wrong guess": no window titles, nothing typed.
+PadGuardSeen(typing) {
+    e := {time: FormatTime(, "HH:mm:ss"), exe: "?", win: "", focus: "", saw: GUARD_LAST, typed: typing}
+    try {
+        fg := WinExist("A")
+        e.exe := WinGetProcessName(fg), e.win := WinGetClass(fg)
+        if (hf := ControlGetFocus(fg))
+            e.focus := WinGetClass(hf)
+    }
+    GUARD_SEEN.Push(e)
+    if GUARD_SEEN.Length > 10
+        GUARD_SEEN.RemoveAt(1)
+}
+
 ; Types what the key has on it, as if Num Lock were on.
 PadTypeKey(id) {
     static chars := Map("Div", "/", "Mult", "*", "Sub", "-", "Add", "+", "Dot", ".")
@@ -2462,10 +2508,13 @@ PadDown(id, *) {
         PAD_UI.pick.Call(id)
         return
     }
-    if cfg.pad.guard {                                      ; Misclick Guard: typing, so type the number
+    always := PadTypeApp()                                  ; an "Always type numbers" app
+    if always || cfg.pad.guard {                            ; Misclick Guard: typing, so type the number
         wasCritical := A_IsCritical                         ; (the check can wait a moment for a browser: the
         Critical                                            ;  key's release waits until it is done)
-        typing := PadTyping()
+        global GUARD_LAST := always ? "always-type list" : ""
+        typing := always || PadTyping()
+        PadGuardSeen(typing)
         if typing {
             st.held := true
             if PAD_DOWN.Has(id) && PAD_DOWN[id] = st
@@ -3373,11 +3422,15 @@ PadPage(g, src) {
     mk := PanelMark(g)
     SecHeader(g, "x20 y58 w150", "Numpad Dashboard")
     en := AddCheck(g, 175, 59, pad.enabled, "", 1, () => (pad.enabled := en.Value, PanelState(pAll, en.Value), ShowSegs()))
-    Muted(g.AddText("x20 y84 w290", "With Num Lock off, the keys are your buttons."))
     g.SetFont("s9 bold")                                ; Misclick Guard: up top, where it is seen
-    guardCb := AddCheck(g, 20, 108, pad.guard, "Misclick Guard", 110, () => (pad.guard := guardCb.Value))
+    guardCb := AddCheck(g, 20, 84, pad.guard, "Misclick Guard", 200, () => (pad.guard := guardCb.Value))
     g.SetFont("s9 norm")
-    Muted(g.AddText("x140 y108 w165", "Numbers in text boxes"))
+    AddBtn(g, "x240 y80 w66 h24", "Report").OnEvent("Click", (*) => ReportGuard(g, (exe) => AddTypeApp(exe)))
+    g.AddText("x20 y110 w120", "Always type in:")
+    typeSum := g.AddText("x140 y110 w95", "")
+    typeSum.role := "muted"
+    AddBtn(g, "x240 y106 w66 h24", "Apps").OnEvent("Click", (*) => TypeAppsMenu())
+    ShowTypeApps()
     for kd in PAD_KEYS() {
         x := 20 + (kd.c - 1) * 70, y := 136 + (kd.r - 1) * 70
         w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
@@ -3409,6 +3462,43 @@ PadPage(g, src) {
     lockCb := AddCheck(g, 20, 588, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
     ledCb := AddCheck(g, 20, 612, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
     Muted(g.AddText("x20 y640 w290", "Keys with nothing to do keep their normal job."))
+
+    ; "Always type numbers" apps: the line shows them, the Apps menu adds and removes.
+    ShowTypeApps() {
+        n := pad.typeApps.Length
+        typeSum.Value := n = 0 ? "no apps" : n = 1 ? pad.typeApps[1] : pad.typeApps[1] " +" (n - 1)
+    }
+    TypeAppsMenu() {
+        m := Menu()
+        m.Add("Keys always type numbers in:", (*) => 0)
+        m.Disable("Keys always type numbers in:")
+        for e in pad.typeApps {
+            m.Add(e, RemoveTypeApp)
+            m.Check(e)
+        }
+        if !pad.typeApps.Length {
+            m.Add("(none yet)", (*) => 0)
+            m.Disable("(none yet)")
+        }
+        m.Add()
+        m.Add("Add an app...", (*) => ChooseApp(g, AddTypeApp))
+        m.Show()
+    }
+    RemoveTypeApp(exe, *) {
+        for i, e in pad.typeApps
+            if e = exe {
+                pad.typeApps.RemoveAt(i)
+                break
+            }
+        ShowTypeApps()
+    }
+    AddTypeApp(exe) {
+        for e in pad.typeApps
+            if e = exe
+                return
+        pad.typeApps.Push(exe)
+        ShowTypeApps()
+    }
 
     ; ---- Right: the editor ----
     edSep := g.AddText("x310 y58 w1 h600"), edSep.role := "line"
@@ -7682,6 +7772,50 @@ ReportScroll(exe, onCanvasRemoved := 0) {
 
 ; Like NeedsRealWheel, for an exe name (no window needed).
 NeedsRealWheelExe(exe) => InStr(exe, "Foxit") = 1 || cfg.fs.realMap.Has(exe) || exe = "WhatsApp.Root.exe"
+
+; "Report a wrong guess" (Numpad Dashboard page): the last numpad presses as the Misclick Guard saw
+; them; pick the wrong one, say what it should have done, and a GitHub issue opens filled in.
+; onAlways(exe) adds the app to the page's "Always type numbers" list.
+ReportGuard(owner, onAlways := 0) {
+    if !GUARD_SEEN.Length {
+        AppDialog("No numpad presses yet.`nPress the key in the app where it guessed`nwrong, then come back and press Report.", ["OK"], "Report a wrong guess")
+        return
+    }
+    m := Menu()
+    m.Add("Which press was wrong?", (*) => 0)
+    m.Disable("Which press was wrong?")
+    m.Add()
+    i := GUARD_SEEN.Length
+    while i >= 1 {
+        e := GUARD_SEEN[i]
+        m.Add("&" (GUARD_SEEN.Length - i + 1) "   " e.time "   " e.exe "   " (e.typed ? "typed the number" : "ran the button"), ReportGuardPick.Bind(e))   ; numbered: two presses in one second stay two items
+        i--
+    }
+    m.Show()
+
+    ReportGuardPick(e, *) {
+        should := e.typed ? "run the button" : "type the number"
+        r := AppDialog("In " e.exe " it " (e.typed ? "typed the number." : "ran the button.") "`nShould it have " (e.typed ? "run the button" : "typed the number") " instead?", ["Yes", "Cancel"], "Report a wrong guess")
+        if r != "Yes"
+            return
+        btns := ["Open report", "Cancel"]
+        keep := Map()
+        if !e.typed && onAlways {
+            btns.InsertAt(2, "Always type")
+            keep["Always type"] := () => (onAlways.Call(e.exe)
+                , AppDialog("✔  " e.exe " is in the list.`nPress Apply to keep it.", ["OK"], "Report a wrong guess"))
+        }
+        r := AppDialog("Send a report? It opens on GitHub`nin your browser, filled in for you to check."
+            . (!e.typed && onAlways ? "`nOr always type numbers in " e.exe "." : ""), btns, "Report a wrong guess", {keepOpen: keep})
+        if r != "Open report"
+            return
+        info := "- HK-Master: " APP_VERSION (A_IsCompiled ? "" : " (script)") "`n- Windows: " A_OSVersion
+            . "`n- App: " e.exe "`n- Window: " e.win "`n- Focus window: " e.focus "`n- The guard saw: " e.saw
+            . "`n- It " (e.typed ? "typed the number" : "ran the button") "; it should have " should "."
+        body := "Where was the cursor (a text box, a list, a drawing area...)?`n`n`n---`n" info
+        Run("https://github.com/sliver301/HK-Master/issues/new?title=" UriEncode("Misclick Guard: " e.exe) "&body=" UriEncode(body))
+    }
+}
 
 OpenIssue(exe := "", note := "") {
     info := "- HK-Master: " APP_VERSION (A_IsCompiled ? "" : " (script)") "`n- Windows: " A_OSVersion

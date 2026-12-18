@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.6
+
+**New**
+- **Typing Guard** (on by default): when the text cursor is in something you type into (a text box, a document, a browser field, a spreadsheet cell), the numpad keys type their numbers instead of running their buttons, even with Num Lock off. Turn it off at the top of the Numpad Dashboard tab.
+
+**Changed**
+- The numpad buttons are now called the **Numpad Dashboard** (Settings tab and Shortcuts page).
+
 ## 2.2.5
 
 **New**

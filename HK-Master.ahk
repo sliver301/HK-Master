@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.5
+;@Ahk2Exe-SetVersion 2.2.6
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.5"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.6"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -2078,7 +2078,7 @@ PadCloseAll(list, again) {
 }
 
 PadClone(p) {
-    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
+    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, guard: p.guard, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
         c.keys[id] := PadKeyClone(key)
     return c
@@ -2090,6 +2090,7 @@ PadLoad() {
     p.notice := Rd("Numpad", "Notice", 1) = 1
     p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
     p.leds := Rd("Numpad", "Leds", 1) = 1
+    p.guard := Rd("Numpad", "TypingGuard", 1) = 1
     p.start := Rd("Numpad", "Start", "keep")
     if p.start != "numbers" && p.start != "buttons"
         p.start := "keep"
@@ -2128,6 +2129,7 @@ PadSave(p) {
     IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
     IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
     IniWrite(p.leds ? 1 : 0, INI, "Numpad", "Leds")
+    IniWrite(p.guard ? 1 : 0, INI, "Numpad", "TypingGuard")
     IniWrite(p.start, INI, "Numpad", "Start")
     IniWrite(Round(p.holdMs), INI, "Numpad", "HoldMs")
     for id, key in p.keys
@@ -2136,7 +2138,7 @@ PadSave(p) {
 }
 
 PadSig(p) {
-    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
+    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.leds "|" p.guard "|" p.start "|" Round(p.holdMs)
     for id, key in p.keys
         if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
             s .= "`n" id "=" PadJson(key)
@@ -2287,6 +2289,39 @@ PadHot(name) {
     return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
 }
 
+; Typing Guard: is the text cursor in something you type into? A blinking caret (classic text
+; boxes, and browsers / Office through accessibility), or the focused element is a text box,
+; a document or a spreadsheet cell (UI Automation). Then the numpad keys type, not run.
+PadTyping() {
+    try {
+        if CaretGetPos(&cx, &cy)
+            return true
+    }
+    static uia := 0
+    try {
+        if !uia
+            uia := ComObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
+        el := 0
+        ComCall(8, uia, "ptr*", &el)                          ; IUIAutomation::GetFocusedElement
+        if !el
+            return false
+        ct := 0
+        try ComCall(21, el, "int*", &ct)                      ; IUIAutomationElement::get_CurrentControlType
+        ObjRelease(el)
+        return ct = 50004 || ct = 50030 || ct = 50029        ; Edit, Document, DataItem (a sheet's cell)
+    }
+    return false
+}
+
+; What the key types with Num Lock on (Num Lock is off here, so send the character itself).
+PadTypeKey(id) {
+    kd := PadKeyDef(id)
+    if id = "Enter"
+        Send("{Enter}")
+    else
+        SendText(kd.cap)
+}
+
 PadHasPause(key) {
     for lst in [key.tap, key.hold, key.tap2]
         for s in lst
@@ -2303,6 +2338,8 @@ PadDown(id, *) {
         st := PAD_DOWN[id]
         if A_TickCount - st.last < 1100 {
             st.last := A_TickCount
+            if st.HasOwnProp("typing")                      ; held while typing: repeat like a normal key
+                PadTypeKey(id)
             return
         }
         PAD_DOWN.Delete(id)                                 ; its "up" was missed: a new press
@@ -2312,6 +2349,11 @@ PadDown(id, *) {
     if PadEditing() {
         st.held := true
         PAD_UI.pick.Call(id)
+        return
+    }
+    if cfg.pad.guard && PadTyping() {                       ; Typing Guard: in a text box, type the number
+        st.held := true, st.typing := true
+        PadTypeKey(id)
         return
     }
     if !cfg.pad.keys.Has(id)
@@ -3208,9 +3250,11 @@ PadPage(g, src) {
 
     ; ---- Left: the switch, the pad, the options ----
     mk := PanelMark(g)
-    SecHeader(g, "x20 y58 w150", "Numpad buttons")
+    SecHeader(g, "x20 y58 w150", "Numpad Dashboard")
     en := AddCheck(g, 175, 59, pad.enabled, "", 1, () => (pad.enabled := en.Value, PanelState(pAll, en.Value), ShowSegs()))
-    Muted(g.AddText("x20 y84 w290", "With Num Lock off, the keys are your buttons."))
+    g.SetFont("bold")                                  ; Typing Guard: up top, where it's seen
+    guardCb := AddCheck(g, 20, 83, pad.guard, "Typing Guard: numbers in text boxes", 290, () => (pad.guard := guardCb.Value))
+    g.SetFont("norm")
     for kd in PAD_KEYS() {
         x := 20 + (kd.c - 1) * 70, y := 110 + (kd.r - 1) * 70
         w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
@@ -3241,7 +3285,7 @@ PadPage(g, src) {
     noteCb := AddCheck(g, 20, 548, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
     lockCb := AddCheck(g, 20, 574, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
     ledCb := AddCheck(g, 20, 600, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
-    Muted(g.AddText("x20 y632 w290", "Keys with nothing to do keep their normal job."))
+    Muted(g.AddText("x20 y632 w290 h36", "With Num Lock off, the keys are your buttons. Keys with nothing to do keep their normal job."))
 
     ; ---- Right: the editor ----
     edSep := g.AddText("x310 y58 w1 h590"), edSep.role := "line"
@@ -4071,7 +4115,7 @@ ShowSettings(*) {
     ; the Windows one can't be drawn dark. Each page's controls are shown / hidden by ShowPage.
     tabs := [], pages := [], known := Map(), curPage := 1
     g.SetFont("s10")
-    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Numpad", "Scrolling", "General"] {
+    for i, name in ["Shortcuts", "Text shortcuts", "Hotkeys", "Numpad Dashboard", "Scrolling", "General"] {
         t := g.AddText("x" (10 + (i - 1) * 134) " y10 w130 h28 Center +0x200", name)   ; 0x200 = centred vertically
         t.role := "tab"
         t.OnEvent("Click", ShowPage.Bind(i))
@@ -4805,7 +4849,7 @@ ShortcutGuide(g) {
     c := col[2]
     rightMk := PanelMark(sg)                           ; the right column follows the right edge (PlaceGuide)
     if cfg.pad.enabled && PadAnyUsed() {
-        Header(c, "Numpad  (Num Lock off)")
+        Header(c, "Numpad Dashboard  (Num Lock off)")
         PadGuideGrid(sg, c)
     }
     Header(c, "Text shortcuts")

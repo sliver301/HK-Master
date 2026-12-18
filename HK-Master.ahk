@@ -3961,7 +3961,7 @@ PadAnyUsed() {
 ;  Tray
 ; =============================================================================
 SetupTray() {
-    A_IconTip := APP_NAME
+    A_IconTip := APP_NAME " " APP_VERSION
     m := A_TrayMenu
     m.Delete()
     m.Add("Settings...`tCtrl+Alt+H", ShowSettings)
@@ -3989,7 +3989,7 @@ UpdateTrayIcon() {
     } else {
         try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (CALL_DEAF != "" ? "-deaf" : MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
-    A_IconTip := APP_NAME (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
+    A_IconTip := APP_NAME " " APP_VERSION (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
     TrayPin(CALL_DEAF != "" || MIC_MUTED)
 }
 

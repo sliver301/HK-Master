@@ -67,6 +67,18 @@ if A_IsCompiled && A_Args.Length >= 2 && A_Args[1] = "/update" {
         MsgBox("Could not update " A_Args[2] ".`nPlease download it again from GitHub.", "HK-Master", "Icon!")
     ExitApp
 }
+; Update helper: the running copy, when the user presses Update, copies itself to Temp, starts
+; that copy as
+;   helper.exe /download "<url>" "<version>" "<exe to replace>" <expected size> <old pid>
+; and quits at once. So the old copy's keyboard and mouse hooks are gone before anything is
+; downloaded (a busy download used to stall them and lag the whole PC, scrolling most of all).
+; The helper shows a progress window, downloads, swaps the exe and starts the new version.
+if A_IsCompiled && A_Args.Length >= 6 && A_Args[1] = "/download" {
+    try Suspend(true)                          ; no hotkeys / hooks in the helper
+    try Hotkey("^!h", "Off")
+    UpdateHelper(A_Args[2], A_Args[3], A_Args[4], Integer("0" A_Args[5]), Integer("0" A_Args[6]))
+    ExitApp
+}
 global UPDATED := false                        ; just updated: tray only, say so
 ; Started by Windows at logon (the Run entry adds /startup): stay in the tray, no window.
 global STARTUP_MODE := false
@@ -103,27 +115,29 @@ global cfg := LoadConfig()
 global fs := {v: 0, acc: 0, last: 0, running: false, t0: 0, gen: 0, lastFwd: 0, real: false, probe: 0}   ; fast-scroll state
 global FS_LASTUNDER := Map()        ; exe -> window class last fast-scrolled over (for bug reports)
 FS_LASTUNDER.CaseSense := false
+; Globals the message handlers below read: set before any handler is registered, or a message
+; that arrives in between (a window moving at logon) hits an unset variable (UnsetError).
+global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
+global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
+global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
+global TB_H := 32                   ; its height (96-dpi units)
+global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
+global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
+global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
+global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
+global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 global PICBMP := Map()              ; our drawn pictures (buttons, cards...): control hwnd -> 32-bit bitmap with alpha
 global PICFIELD := Map()     ; drawn pictures that sit on a text box's colour, not the window's
 OnMessage(0x2B, PicDrawItem)        ; WM_DRAWITEM: paints them. Set before any window opens (install / update box)
-global SCROLLS := Map()             ; our scroll bars (ScrollOverlay): hwnd -> control
 OnMessage(0x201, ScrollDown)        ; WM_LBUTTONDOWN on one of them: drag / jump
 OnMessage(0x201, LayeredClick)      ; light glass: a click through a label's see-through part still clicks it
 OnMessage(0x231, GlassMoveStart)     ; WM_ENTERSIZEMOVE: light glass goes plain while the window is dragged
 OnMessage(0x232, GlassMoveEnd)       ; WM_EXITSIZEMOVE: and frosted again when it is let go
 OnMessage(0x47, GlassShown)          ; WM_WINDOWPOSCHANGED: light glass labels paint at once when a window opens
 OnMessage(0x20A, ScrollWheel)       ; WM_MOUSEWHEEL over one of them: scroll its box
-global POPUPS := Map()              ; our frameless pop-ups (release notes): hwnd -> 1
-global TITLED := Map()              ; windows with our own title bar (TitleBar): hwnd -> {resize, btns, text, icon}
-global TB_H := 32                   ; its height (96-dpi units)
-global SET_H := 746                 ; the settings window's height (title bar included) its pages are laid out for
 OnMessage(0x83, TitledNcCalc)       ; WM_NCCALCSIZE: no Windows frame on those windows
 OnMessage(0x84, TitledHitTest)      ; WM_NCHITTEST: our title bar drags, the edges resize
-global GLASS_WINS := Map()          ; windows that have the frosted-glass backdrop on (hwnd -> 1)
-global CHECKS := Map()              ; check boxes we draw ourselves in the accent colour (hwnd -> 1), see CheckDraw
 OnMessage(0x4E, CheckDraw)          ; WM_NOTIFY: NM_CUSTOMDRAW from those check boxes
-global LAYERED := Map()             ; light glass: controls made layered (hwnd -> 1), see GlassLayer
-global APPDLGS := Map()             ; open AppDialog windows (hwnd -> Gui), recoloured on a theme switch
 ; Debug (set in the .ini under [General]): Debug=1 writes fastscroll-log.txt,
 ; DebugHoldMs=2000 pretends Shift is held that long after a glide starts (for testing).
 global FS_DEBUG := IniRead(INI, "General", "Debug", 0) = 1
@@ -4100,7 +4114,7 @@ PadAnyUsed() {
 ;  Tray
 ; =============================================================================
 SetupTray() {
-    A_IconTip := APP_NAME
+    A_IconTip := APP_NAME " " APP_VERSION
     m := A_TrayMenu
     m.Delete()
     m.Add("Settings...`tCtrl+Alt+H", ShowSettings)
@@ -4128,7 +4142,7 @@ UpdateTrayIcon() {
     } else {
         try TraySetIcon(A_ScriptDir "\icons\tray-" (light ? "black" : "white") (CALL_DEAF != "" ? "-deaf" : MIC_MUTED ? "-mic" : "") ".ico", , true)
     }
-    A_IconTip := APP_NAME (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
+    A_IconTip := APP_NAME " " APP_VERSION (CALL_DEAF != "" ? " (deafened: " AppName(CALL_DEAF) ")" : MIC_MUTED ? " (microphone off)" : "")
     TrayPin(CALL_DEAF != "" || MIC_MUTED)
 }
 
@@ -7813,12 +7827,13 @@ CheckForUpdates(manual := false) {
         if !manual && IniRead(INI, "State", "SkipVersion", "") = latest
             return                                          ; the user chose "Skip Version"
         url := RegExMatch(body, '"browser_download_url"\s*:\s*"([^"]*/HK-Master[^"/]*\.exe)"', &u) ? u[1] : ""
+        size := url != "" && RegExMatch(body, '"size"\s*:\s*(\d+)[^{}]*?"browser_download_url"\s*:\s*"\Q' url '\E"', &z) ? Integer(z[1]) : 0     ; for the progress bar
         notes := RegExMatch(body, '"body"\s*:\s*"((?:[^"\\]++|\\.)*+)"', &nb) ? NotesText(JsonUnescape(nb[1])) : ""
-        OfferUpdate(latest, url, notes)
+        OfferUpdate(latest, url, notes, size)
     }
 }
 
-OfferUpdate(latest, url, notesText := "") {
+OfferUpdate(latest, url, notesText := "", size := 0) {
     page := "https://github.com/sliver301/HK-Master/releases/tag/v" latest
     r := AppDialog("A new version is available: " latest "`nYou have " APP_VERSION "."
         , ["Update", "What's New", "Not Now", "Skip Version"], APP_NAME " update"
@@ -7834,7 +7849,7 @@ OfferUpdate(latest, url, notesText := "") {
         Run(RELEASES_URL)
         return
     }
-    DoUpdate(url, latest)
+    DoUpdate(url, latest, size)
 }
 
 ; A JSON string's escapes (\n, \", \u00e9...) turned back into text.
@@ -7872,27 +7887,197 @@ NotesText(md) {
     return Trim(t, "`r`n")
 }
 
-; Download the new exe to Temp, check it is a real program, then hand over to it
-; (see "/update" at the top of the script): it replaces this exe and starts again.
-DoUpdate(url, ver) {
-    tmp := A_Temp "\HK-Master-" ver ".exe"
-    TrayTip("Downloading version " ver "...", APP_NAME, "Iconi Mute")
-    ok := false
+; Hand the update to a helper copy of this exe in Temp (see "/download" at the top of the
+; script and UpdateHelper) and quit at once: the helper shows a progress window, downloads,
+; replaces this exe and starts the new version.
+DoUpdate(url, ver, size := 0) {
+    helper := A_Temp "\HK-Master-updater.exe"
     try {
-        Download(url, tmp)
-        f := FileOpen(tmp, "r")
-        ok := f.Length > 300000 && f.ReadUShort() = 0x5A4D      ; "MZ" = a Windows program
-        f.Close()
-    }
-    if !ok {
-        try FileDelete(tmp)
-        if AppDialog("The download failed.", ["Open download page", "Close"]) = "Open download page"
+        FileCopy(A_ScriptFullPath, helper, 1)
+    } catch {
+        if AppDialog("Could not start the update.", ["Open download page", "Close"]) = "Open download page"
             Run(RELEASES_URL)
         return
     }
     FS_Stop()
-    Run('"' tmp '" /update "' A_ScriptFullPath '"')
+    Run('"' helper '" /download "' url '" "' ver '" "' A_ScriptFullPath '" ' size ' ' DllCall("GetCurrentProcessId"))
     ExitApp
+}
+
+; The update helper (see "/download" at the top of the script). Runs in its own process with no
+; hotkeys. Waits for the old copy to quit, downloads with a progress bar, replaces the exe and
+; starts it. On failure or Cancel it starts the old version again.
+UpdateHelper(url, ver, target, size, oldPid) {
+    tmp := A_Temp "\HK-Master-" ver ".exe"
+    try FileDelete(tmp)
+    cancelled := false
+    g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "HK-Master update")
+    g.MarginX := 24, g.MarginY := 20
+    g.SetFont("s10", "Segoe UI")
+    g.AddText("w340", "Downloading HK-Master " ver "...")
+    bar := g.AddProgress("w340 h14 Range0-1000")
+    g.SetFont("s9", "Segoe UI")
+    info := g.AddText("w340 cGray", "Starting...")
+    btn := g.AddButton("x264 w100 h30", "Cancel")
+    btn.OnEvent("Click", (*) => cancelled := true)
+    g.OnEvent("Close", (*) => cancelled := true)
+    g.OnEvent("Escape", (*) => cancelled := true)
+    g.Show()
+    if size <= 0                                   ; size unknown: a bar that just moves
+        bar.Opt("+0x8"), SendMessage(0x40A, 1, 30, bar)   ; PBS_MARQUEE, PBM_SETMARQUEE
+    Status(t) => (info.Value := t)
+    Mb(n) => Format("{:.1f}", n / 1048576)
+
+    ; 1) The old copy is closing (it quit right after starting this helper).
+    if oldPid
+        ProcessWaitClose(oldPid, 10)
+
+    ; 2) Download. curl.exe (in Windows 10 1803 and later) first: it runs in its own process and
+    ;    the bar follows the file as it grows. Then AutoHotkey's Download(), which goes through
+    ;    Windows' Internet settings (a proxy set there). WinHttp only when there is no curl.
+    ;    Short connect timeouts: a network that blocks GitHub gets the "download it yourself" box
+    ;    in about half a minute, not after minutes of waiting.
+    ok := false
+    curl := A_WinDir "\System32\curl.exe"
+    hasCurl := FileExist(curl)
+    if hasCurl && !cancelled {
+        pid := 0
+        try Run('"' curl '" -L -f -s -S --connect-timeout 10 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        hp := pid ? DllCall("OpenProcess", "uint", 0x1000, "int", 0, "uint", pid, "ptr") : 0   ; to read its exit code
+        if pid {
+            while ProcessExist(pid) && !cancelled {
+                got := 0
+                try got := FileGetSize(tmp)
+                Progress(got)
+                Sleep 100
+            }
+            if cancelled
+                try ProcessClose(pid)
+            ok := !cancelled && GoodExe(tmp)
+            code := -1
+            if hp
+                DllCall("GetExitCodeProcess", "ptr", hp, "uint*", &code), DllCall("CloseHandle", "ptr", hp)
+            if !ok && !cancelled
+                ULog("curl exit code " code ", " FileInfo())     ; codes: curl.se/libcurl/c/libcurl-errors.html
+        }
+    } else if !hasCurl
+        ULog("no curl.exe")
+    if !ok && !cancelled && !hasCurl {
+        Status("Trying another way...")
+        ok := WinHttpGet()
+    }
+    if !ok && !cancelled {
+        Status("Trying another way...")
+        try Download(url, tmp)                    ; blocks this window a moment; no hooks here to lag
+        catch as e
+            ULog("Download(): " e.Message " " e.Extra)
+        ok := !cancelled && GoodExe(tmp)
+        if !ok && !cancelled
+            ULog("Download(): " FileInfo())
+    }
+    if cancelled || !ok {
+        try FileDelete(tmp)
+        g.Destroy()
+        StartTarget("")
+        if !cancelled && MsgBox("The download of HK-Master " ver " failed.`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+        return
+    }
+
+    ; 3) Replace the old exe (it may take a moment to unlock) and start the new version.
+    bar.Opt("-0x8"), bar.Value := 1000
+    Status("Installing...")
+    btn.Enabled := false
+    copied := false
+    Loop 50 {
+        try {
+            FileCopy(tmp, target, 1)
+            copied := true
+            break
+        }
+        Sleep 200
+    }
+    try FileDelete(tmp)
+    g.Destroy()
+    if copied
+        StartTarget("/updated")
+    else {
+        StartTarget("")
+        if MsgBox("Could not replace " target ".`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+    }
+    return
+
+    ; Why a download failed, in error-log.txt (the settings folder), so it can be looked into.
+    ULog(msg) {
+        try FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") "  HK-Master " APP_VERSION "  update to " ver ": " msg
+            . "  [" A_OSVersion "]`n", DATA_DIR "\error-log.txt", "UTF-8")
+    }
+    FileInfo() {                                    ; what landed in Temp (an antivirus may have removed it)
+        if !FileExist(tmp)
+            return "no file in Temp"
+        info := "file " FileGetSize(tmp) " bytes (expected " size ")"
+        try {
+            f := FileOpen(tmp, "r"), info .= f.ReadUShort() = 0x5A4D ? ", is a program" : ", not a program", f.Close()
+        } catch as e
+            info .= ", can't open it: " e.Message
+        return info
+    }
+    Progress(got) {
+        if size > 0 {
+            bar.Value := Min(1000, Round(got * 1000 / size))
+            Status(Mb(got) " of " Mb(size) " MB")
+        } else
+            Status(Mb(got) " MB")
+    }
+    StartTarget(arg) {
+        try Run('"' target '"' (arg != "" ? " " arg : ""))
+    }
+    GoodExe(path) {                                 ; a whole Windows program ("MZ"), not an error page
+        try {
+            f := FileOpen(path, "r")
+            good := f.Length > 300000 && (size <= 0 || f.Length = size) && f.ReadUShort() = 0x5A4D
+            f.Close()
+            return good
+        }
+        return false
+    }
+    WinHttpGet() {                                  ; async, so the window keeps answering
+        try {
+            whr := ComObject("WinHttp.WinHttpRequest.5.1")
+            try whr.Option[9] := 0x2A00             ; TLS 1.2 + 1.3 (older Windows 10: 1.2 only)
+            catch
+                try whr.Option[9] := 0x0A00
+            whr.SetTimeouts(10000, 10000, 15000, 60000)
+            whr.Open("GET", url, true)
+            whr.SetRequestHeader("User-Agent", "HK-Master")
+            whr.Send()
+            while !whr.WaitForResponse(0) {
+                if cancelled
+                    return false
+                Sleep 100
+            }
+            if whr.Status != 200 {
+                ULog("WinHttp status " whr.Status)
+                return false
+            }
+            body := whr.ResponseBody                ; a byte array (SAFEARRAY of VT_UI1)
+            n := body.MaxIndex() + 1
+            p := NumGet(ComObjValue(body), 8 + A_PtrSize, "ptr")   ; SAFEARRAY.pvData
+            f := FileOpen(tmp, "w")
+            f.RawWrite(p, n)
+            f.Close()
+            Progress(n)
+            if GoodExe(tmp)
+                return true
+            ULog("WinHttp: " FileInfo())
+            return false
+        } catch as e
+            ULog("WinHttp: " e.Message)
+        return false
+    }
 }
 
 ; Adds HK-Master to Windows Settings > Apps (this user only), with an Uninstall button.

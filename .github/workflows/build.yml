@@ -98,6 +98,32 @@ jobs:
           Write-Host "Built $($f.Name): $([math]::Round($f.Length/1MB,2)) MB, file version $fv"
           if ($f.Length -lt 100KB) { throw "exe is suspiciously small" }
 
+      - name: Test the updater (download with progress window, swap, restart)
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $v   = '${{ steps.ver.outputs.version }}'
+          $exe = "$PWD\dist\HK-Master.$v.exe"
+          $rel = gh api repos/sliver301/HK-Master/releases/latest | ConvertFrom-Json
+          $a   = $rel.assets | Where-Object { $_.name -like 'HK-Master*.exe' } | Select-Object -First 1
+          $dir = "$env:RUNNER_TEMP\updtest"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $target = "$dir\HK-Master.exe"
+          Copy-Item $exe $target
+          $helper = "$env:TEMP\HK-Master-updater.exe"
+          Copy-Item $exe $helper -Force
+          Write-Host "Updating $target to $($rel.tag_name) ($($a.size) bytes)"
+          $p = Start-Process $helper -ArgumentList '/download', "`"$($a.browser_download_url)`"", "`"$($rel.tag_name.TrimStart('v'))`"", "`"$target`"", $a.size, 0 -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Updater still running after 2 minutes" }
+          Start-Sleep 3
+          Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $target } | ForEach-Object {
+            Write-Host "Restarted: $($_.CommandLine)"; Stop-Process -Id $_.ProcessId -Force }
+          $f = Get-Item $target
+          Write-Host "Target now: $($f.Length) bytes, version $($f.VersionInfo.FileVersion)"
+          if ($f.Length -ne $a.size) { throw "Target was not replaced by the downloaded release" }
+          if (Test-Path "$env:TEMP\HK-Master-$($rel.tag_name.TrimStart('v')).exe") { throw "Download left behind in Temp" }
+          Write-Host "Updater OK"
+
       - name: Keep the unsigned exe as a build artifact
         id: upload
         uses: actions/upload-artifact@v6

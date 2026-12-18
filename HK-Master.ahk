@@ -2383,11 +2383,18 @@ PadDown(id, *) {
         PAD_UI.pick.Call(id)
         return
     }
-    if cfg.pad.guard && PadTyping() {                      ; Misclick Guard: typing, so type the number
-        st.held := true
-        PAD_DOWN.Delete(id)                                 ; (so a held key repeats like a normal one)
-        PadTypeKey(id)
-        return
+    if cfg.pad.guard {                                      ; Misclick Guard: typing, so type the number
+        wasCritical := A_IsCritical                         ; (the check can wait a moment for a browser: the
+        Critical                                            ;  key's release waits until it is done)
+        typing := PadTyping()
+        Critical(wasCritical)
+        if typing {
+            st.held := true
+            if PAD_DOWN.Has(id) && PAD_DOWN[id] = st
+                PAD_DOWN.Delete(id)                         ; (so a held key repeats like a normal one)
+            PadTypeKey(id)
+            return
+        }
     }
     if !cfg.pad.keys.Has(id)
         return
@@ -3289,7 +3296,7 @@ PadPage(g, src) {
     g.SetFont("s9 bold")                                ; Misclick Guard: up top, where it is seen
     guardCb := AddCheck(g, 20, 108, pad.guard, "Misclick Guard", 110, () => (pad.guard := guardCb.Value))
     g.SetFont("s9 norm")
-    Muted(g.AddText("x140 y108 w165", "In a text box, keys type numbers"))
+    Muted(g.AddText("x140 y108 w165", "Numbers in text boxes"))
     for kd in PAD_KEYS() {
         x := 20 + (kd.c - 1) * 70, y := 136 + (kd.r - 1) * 70
         w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
@@ -3304,26 +3311,26 @@ PadPage(g, src) {
     }
     SetTimer(BtnHoverTick, 40)
 
-    g.AddText("x20 y504 w90", "Hold for")
+    g.AddText("x20 y500 w90", "Hold for")
     holdVals := [300, 400, 500, 700, 1000]
     holdSel := 2
     for i, v in holdVals
         if v = pad.holdMs
             holdSel := i
-    holdDd := DropBtn(g, "x110 y498 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
+    holdDd := DropBtn(g, "x110 y494 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
     holdDd.onPick := (b, *) => (pad.holdMs := holdVals[b.sel], Hint())
-    g.AddText("x20 y538 w90", "At startup")
+    g.AddText("x20 y532 w90", "At startup")
     startVals := ["keep", "numbers", "buttons"]
     startSel := pad.start = "numbers" ? 2 : pad.start = "buttons" ? 3 : 1
-    startDd := DropBtn(g, "x110 y532 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
+    startDd := DropBtn(g, "x110 y526 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
     startDd.onPick := (b, *) => (pad.start := startVals[b.sel])
-    noteCb := AddCheck(g, 20, 574, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
-    lockCb := AddCheck(g, 20, 600, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
-    ledCb := AddCheck(g, 20, 626, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
-    Muted(g.AddText("x20 y658 w290", "Keys with nothing to do keep their normal job."))
+    noteCb := AddCheck(g, 20, 564, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
+    lockCb := AddCheck(g, 20, 588, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
+    ledCb := AddCheck(g, 20, 612, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
+    Muted(g.AddText("x20 y640 w290", "Keys with nothing to do keep their normal job."))
 
     ; ---- Right: the editor ----
-    edSep := g.AddText("x310 y58 w1 h616"), edSep.role := "line"
+    edSep := g.AddText("x310 y58 w1 h600"), edSep.role := "line"
     g.SetFont("s10 bold")
     title := g.AddText("x330 y58 w300", "")
     g.SetFont("s9 norm")

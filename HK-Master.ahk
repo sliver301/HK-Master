@@ -7777,13 +7777,17 @@ UpdateHelper(url, ver, target, size, oldPid) {
     if oldPid
         ProcessWaitClose(oldPid, 10)
 
-    ; 2) Download. curl.exe (in Windows 10 1803 and later) first, it runs in its own process and
-    ;    lets the bar follow the file as it grows; then WinHttp; then AutoHotkey's Download().
-    ok := false, how := ""
+    ; 2) Download. curl.exe (in Windows 10 1803 and later) first: it runs in its own process and
+    ;    the bar follows the file as it grows. Then AutoHotkey's Download(), which goes through
+    ;    Windows' Internet settings (a proxy set there). WinHttp only when there is no curl.
+    ;    Short connect timeouts: a network that blocks GitHub gets the "download it yourself" box
+    ;    in about half a minute, not after minutes of waiting.
+    ok := false
     curl := A_WinDir "\System32\curl.exe"
-    if FileExist(curl) && !cancelled {
+    hasCurl := FileExist(curl)
+    if hasCurl && !cancelled {
         pid := 0
-        try Run('"' curl '" -L -f -s --retry 2 --connect-timeout 15 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        try Run('"' curl '" -L -f -s --connect-timeout 10 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
         if pid {
             while ProcessExist(pid) && !cancelled {
                 got := 0
@@ -7793,17 +7797,17 @@ UpdateHelper(url, ver, target, size, oldPid) {
             }
             if cancelled
                 try ProcessClose(pid)
-            ok := !cancelled && GoodExe(tmp), how := "curl"
+            ok := !cancelled && GoodExe(tmp)
         }
     }
-    if !ok && !cancelled {
+    if !ok && !cancelled && !hasCurl {
         Status("Trying another way...")
-        ok := WinHttpGet(), how := "WinHttp"
+        ok := WinHttpGet()
     }
     if !ok && !cancelled {
         Status("Trying another way...")
-        try Download(url, tmp)
-        ok := GoodExe(tmp), how := "Download"
+        try Download(url, tmp)                    ; blocks this window a moment; no hooks here to lag
+        ok := !cancelled && GoodExe(tmp)
     }
     if cancelled || !ok {
         try FileDelete(tmp)
@@ -7865,7 +7869,7 @@ UpdateHelper(url, ver, target, size, oldPid) {
             try whr.Option[9] := 0x2A00             ; TLS 1.2 + 1.3 (older Windows 10: 1.2 only)
             catch
                 try whr.Option[9] := 0x0A00
-            whr.SetTimeouts(15000, 15000, 15000, 60000)
+            whr.SetTimeouts(10000, 10000, 15000, 60000)
             whr.Open("GET", url, true)
             whr.SetRequestHeader("User-Agent", "HK-Master")
             whr.Send()

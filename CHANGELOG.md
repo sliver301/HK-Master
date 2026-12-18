@@ -4,7 +4,7 @@
 
 **Changed**
 - Updating no longer lags the PC. When you press **Update**, HK-Master closes itself first, so its keyboard and mouse hooks are gone, and a small window downloads the new version with a progress bar and a **Cancel** button. When it's done, the new version starts by itself.
-- The download works on Windows 10: it uses Windows' own curl first, then two other ways, before it asks you to download it yourself. If it fails or you cancel, your current version starts again.
+- The download uses Windows' own curl first, then Windows' Internet settings (a proxy set there), and gives up within about half a minute when the network can't reach GitHub, then asks you to download it yourself. If it fails or you cancel, your current version starts again. No more chain of error boxes.
 - These changes take effect from the next update after 2.2.6, because the version you already have does the update to 2.2.6.
 
 ## 2.2.5

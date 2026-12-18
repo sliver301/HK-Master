@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.6
+
+**Changed**
+- Every on / off option is now a pill-shaped toggle switch instead of a tick box, like the Frosted glass switch: in Settings (section switches, Fast scroll, Side scroll, Start with Windows, updates, notifications, the numpad options and the step editor), the install window and the small "still running in the tray" note.
+
 ## 2.2.5
 
 **New**

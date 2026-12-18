@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.5
+;@Ahk2Exe-SetVersion 2.2.6
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.5"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.6"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -4257,7 +4257,7 @@ ShowSettings(*) {
         , "Start with Windows", 400, (*) => SetStartup(startEn.Value))   ; takes effect at once
     if !InstalledHere() {                                ; a portable copy can't start with Windows
         startEn.Enabled := false
-        Muted(g.AddText("x42 y315 w380", "Install the app to use this."))
+        Muted(g.AddText("x70 y315 w352", "Install the app to use this."))
     }
 
     SecHeader(g, "x20 y370 w400", "Install")
@@ -6219,7 +6219,7 @@ PicDrawItem(wParam, lParam, msg, hwnd) {
 }
 
 ; Our check boxes (AddCheck): Windows still runs them (click, keyboard, .Value), but we paint
-; them, so the tick box takes the accent colour like the switches. NM_CUSTOMDRAW, before Windows
+; them as toggle switches in the accent colour (CheckBitmap). NM_CUSTOMDRAW, before Windows
 ; paints: window colour, then our picture blended on top (as PicDrawItem), and tell Windows to
 ; skip its own drawing (CDRF_SKIPDEFAULT).
 CheckDraw(wParam, lParam, msg, hwnd) {
@@ -6251,25 +6251,27 @@ CheckDraw(wParam, lParam, msg, hwnd) {
     return 4                                                    ; CDRF_SKIPDEFAULT
 }
 
-; A rounded tick box: ticked = accent fill with a tick, not ticked = outlined box (text colour
-; under the mouse), greyed out = line colour.
+; A toggle switch (a pill with a knob), the same picture as ToggleSwitch: on = accent pill with
+; the knob on the right, off = outlined pill with the knob on the left (text colour under the
+; mouse), greyed out = line colour.
 CheckBitmap(pw, ph, on, hot, dis) {
     t := ThemeColors()
-    k := A_ScreenDPI / 96
-    w := pw / k, h := ph / k
-    sz := Min(w, h), x := (w - sz) / 2, y := (h - sz) / 2
     cv := Gp_Canvas(pw, ph, t.bg, true)
-    if on {
-        Gp_Round(cv, x, y, sz, sz, 4, dis ? t.line : (hot ? t.priHot : t.pri))
-        tc := dis ? t.muted : t.priText
-        Gp_Line(cv, x + sz * 0.24, y + sz * 0.52, x + sz * 0.42, y + sz * 0.70, tc, 1.7)
-        Gp_Line(cv, x + sz * 0.42, y + sz * 0.70, x + sz * 0.76, y + sz * 0.32, tc, 1.7)
-    } else {
-        bw := Round(cv.k) / cv.k                                ; outline = whole pixels
-        Gp_Round(cv, x, y, sz, sz, 4, dis ? t.line : (hot ? t.fg : t.muted))
-        Gp_Round(cv, x + bw, y + bw, sz - 2 * bw, sz - 2 * bw, 4 - bw, t.field)
-    }
+    SwitchPaint(cv, pw / cv.k, ph / cv.k, on, hot, dis)
     return Gp_Done(cv)
+}
+
+SwitchPaint(cv, w, h, on, hot, dis) {
+    t := ThemeColors()
+    if on {
+        Gp_Round(cv, 0, 0, w, h, h / 2, dis ? t.line : (hot ? t.priHot : t.pri))
+        Gp_Round(cv, w - h + 4, 4, h - 8, h - 8, (h - 8) / 2, dis ? t.muted : t.priText)
+    } else {
+        edge := dis ? t.line : (hot ? t.fg : t.muted)
+        Gp_Round(cv, 0, 0, w, h, h / 2, edge)
+        Gp_Round(cv, 1.5, 1.5, w - 3, h - 3, h / 2 - 1.5, t.field)
+        Gp_Round(cv, 5, 5, h - 10, h - 10, (h - 10) / 2, edge)
+    }
 }
 
 BtnBitmap(pw, ph, text, hot, dis, primary, chevron := false) {
@@ -7037,15 +7039,7 @@ ToggleSwitchDraw(b, hot := false) {
     use := b.canUse.Call()
     on := use && b.getOn.Call()
     cv := Gp_Canvas(b.px, b.py, t.bg, true)
-    if on {                                                    ; on: accent pill, knob on the right
-        Gp_Round(cv, 0, 0, w, h, h / 2, hot ? t.priHot : t.pri)
-        Gp_Round(cv, w - h + 4, 4, h - 8, h - 8, (h - 8) / 2, t.priText)
-    } else {                                                   ; off: outlined pill, knob on the left
-        edge := use ? (hot ? t.fg : t.muted) : t.line
-        Gp_Round(cv, 0, 0, w, h, h / 2, edge)
-        Gp_Round(cv, 1.5, 1.5, w - 3, h - 3, h / 2 - 1.5, t.field)
-        Gp_Round(cv, 5, 5, h - 10, h - 10, (h - 10) / 2, edge)
-    }
+    SwitchPaint(cv, w, h, on, hot, !use)
     SetBitmap(b, Gp_Done(cv))
     try {
         b.lbl.Text := use ? b.label : b.labelOff
@@ -7174,12 +7168,18 @@ SecHeader(win, opts, text) {
     win.SetFont("s9 norm")
 }
 
-; A check box whose label is a separate text, because themed check boxes ignore the text
-; colour (black text on a dark window). Clicking the label toggles the box.
+; An on / off switch: a real check box (so clicks, the keyboard and .Value work as before) that
+; we paint as a pill-shaped toggle switch (CheckDraw). Its label is a separate text, because
+; themed check boxes ignore the text colour (black text on a dark window). Clicking the label
+; flips it. x, y, w are where a 16 px tick box and its label used to be: the switch is centred on
+; the same line and the label keeps its right edge (wider only if its words need it).
 AddCheck(win, x, y, checked, label, w := 400, onChange := 0) {
-    cb := win.AddCheckbox("x" x " y" (y + 1) " w16 h16 Checked" (checked ? 1 : 0))
-    CHECKS[cb.Hwnd] := 1                                ; drawn by us (CheckDraw), in the accent colour
-    lbl := win.AddText("x" (x + 22) " y" y " w" w, label)
+    cb := win.AddCheckbox("x" x " y" (y - 1) " w40 h20 Checked" (checked ? 1 : 0))
+    CHECKS[cb.Hwnd] := 1                                ; drawn by us (CheckDraw), as a switch
+    lw := w - 28
+    if label != ""
+        lw := Max(lw, Ceil(Gp_TextWidth(label, 12)) + 4)
+    lbl := win.AddText("x" (x + 50) " y" y " w" Max(lw, 1), label)
     lbl.OnEvent("Click", (*) => (cb.Enabled ? (cb.Value := !cb.Value, onChange ? onChange() : 0) : 0))   ; not while greyed
     if onChange
         cb.OnEvent("Click", (*) => onChange())

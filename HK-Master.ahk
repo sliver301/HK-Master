@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.5
+;@Ahk2Exe-SetVersion 2.2.6
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.5"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.6"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -65,6 +65,18 @@ if A_IsCompiled && A_Args.Length >= 2 && A_Args[1] = "/update" {
         Run('"' A_Args[2] '" /updated')
     else
         MsgBox("Could not update " A_Args[2] ".`nPlease download it again from GitHub.", "HK-Master", "Icon!")
+    ExitApp
+}
+; Update helper: the running copy, when the user presses Update, copies itself to Temp, starts
+; that copy as
+;   helper.exe /download "<url>" "<version>" "<exe to replace>" <expected size> <old pid>
+; and quits at once. So the old copy's keyboard and mouse hooks are gone before anything is
+; downloaded (a busy download used to stall them and lag the whole PC, scrolling most of all).
+; The helper shows a progress window, downloads, swaps the exe and starts the new version.
+if A_IsCompiled && A_Args.Length >= 6 && A_Args[1] = "/download" {
+    try Suspend(true)                          ; no hotkeys / hooks in the helper
+    try Hotkey("^!h", "Off")
+    UpdateHelper(A_Args[2], A_Args[3], A_Args[4], Integer("0" A_Args[5]), Integer("0" A_Args[6]))
     ExitApp
 }
 global UPDATED := false                        ; just updated: tray only, say so
@@ -7660,12 +7672,13 @@ CheckForUpdates(manual := false) {
         if !manual && IniRead(INI, "State", "SkipVersion", "") = latest
             return                                          ; the user chose "Skip Version"
         url := RegExMatch(body, '"browser_download_url"\s*:\s*"([^"]*/HK-Master[^"/]*\.exe)"', &u) ? u[1] : ""
+        size := url != "" && RegExMatch(body, '"size"\s*:\s*(\d+)[^{}]*?"browser_download_url"\s*:\s*"\Q' url '\E"', &z) ? Integer(z[1]) : 0     ; for the progress bar
         notes := RegExMatch(body, '"body"\s*:\s*"((?:[^"\\]++|\\.)*+)"', &nb) ? NotesText(JsonUnescape(nb[1])) : ""
-        OfferUpdate(latest, url, notes)
+        OfferUpdate(latest, url, notes, size)
     }
 }
 
-OfferUpdate(latest, url, notesText := "") {
+OfferUpdate(latest, url, notesText := "", size := 0) {
     page := "https://github.com/sliver301/HK-Master/releases/tag/v" latest
     r := AppDialog("A new version is available: " latest "`nYou have " APP_VERSION "."
         , ["Update", "What's New", "Not Now", "Skip Version"], APP_NAME " update"
@@ -7681,7 +7694,7 @@ OfferUpdate(latest, url, notesText := "") {
         Run(RELEASES_URL)
         return
     }
-    DoUpdate(url, latest)
+    DoUpdate(url, latest, size)
 }
 
 ; A JSON string's escapes (\n, \", \u00e9...) turned back into text.
@@ -7719,27 +7732,161 @@ NotesText(md) {
     return Trim(t, "`r`n")
 }
 
-; Download the new exe to Temp, check it is a real program, then hand over to it
-; (see "/update" at the top of the script): it replaces this exe and starts again.
-DoUpdate(url, ver) {
-    tmp := A_Temp "\HK-Master-" ver ".exe"
-    TrayTip("Downloading version " ver "...", APP_NAME, "Iconi Mute")
-    ok := false
+; Hand the update to a helper copy of this exe in Temp (see "/download" at the top of the
+; script and UpdateHelper) and quit at once: the helper shows a progress window, downloads,
+; replaces this exe and starts the new version.
+DoUpdate(url, ver, size := 0) {
+    helper := A_Temp "\HK-Master-updater.exe"
     try {
-        Download(url, tmp)
-        f := FileOpen(tmp, "r")
-        ok := f.Length > 300000 && f.ReadUShort() = 0x5A4D      ; "MZ" = a Windows program
-        f.Close()
-    }
-    if !ok {
-        try FileDelete(tmp)
-        if AppDialog("The download failed.", ["Open download page", "Close"]) = "Open download page"
+        FileCopy(A_ScriptFullPath, helper, 1)
+    } catch {
+        if AppDialog("Could not start the update.", ["Open download page", "Close"]) = "Open download page"
             Run(RELEASES_URL)
         return
     }
     FS_Stop()
-    Run('"' tmp '" /update "' A_ScriptFullPath '"')
+    Run('"' helper '" /download "' url '" "' ver '" "' A_ScriptFullPath '" ' size ' ' DllCall("GetCurrentProcessId"))
     ExitApp
+}
+
+; The update helper (see "/download" at the top of the script). Runs in its own process with no
+; hotkeys. Waits for the old copy to quit, downloads with a progress bar, replaces the exe and
+; starts it. On failure or Cancel it starts the old version again.
+UpdateHelper(url, ver, target, size, oldPid) {
+    tmp := A_Temp "\HK-Master-" ver ".exe"
+    try FileDelete(tmp)
+    cancelled := false
+    g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "HK-Master update")
+    g.MarginX := 24, g.MarginY := 20
+    g.SetFont("s10", "Segoe UI")
+    g.AddText("w340", "Downloading HK-Master " ver "...")
+    bar := g.AddProgress("w340 h14 Range0-1000")
+    g.SetFont("s9", "Segoe UI")
+    info := g.AddText("w340 cGray", "Starting...")
+    btn := g.AddButton("x264 w100 h30", "Cancel")
+    btn.OnEvent("Click", (*) => cancelled := true)
+    g.OnEvent("Close", (*) => cancelled := true)
+    g.OnEvent("Escape", (*) => cancelled := true)
+    g.Show()
+    if size <= 0                                   ; size unknown: a bar that just moves
+        bar.Opt("+0x8"), SendMessage(0x40A, 1, 30, bar)   ; PBS_MARQUEE, PBM_SETMARQUEE
+    Status(t) => (info.Value := t)
+    Mb(n) => Format("{:.1f}", n / 1048576)
+
+    ; 1) The old copy is closing (it quit right after starting this helper).
+    if oldPid
+        ProcessWaitClose(oldPid, 10)
+
+    ; 2) Download. curl.exe (in Windows 10 1803 and later) first, it runs in its own process and
+    ;    lets the bar follow the file as it grows; then WinHttp; then AutoHotkey's Download().
+    ok := false, how := ""
+    curl := A_WinDir "\System32\curl.exe"
+    if FileExist(curl) && !cancelled {
+        pid := 0
+        try Run('"' curl '" -L -f -s --retry 2 --connect-timeout 15 -o "' tmp '" "' url '"', A_Temp, "Hide", &pid)
+        if pid {
+            while ProcessExist(pid) && !cancelled {
+                got := 0
+                try got := FileGetSize(tmp)
+                Progress(got)
+                Sleep 100
+            }
+            if cancelled
+                try ProcessClose(pid)
+            ok := !cancelled && GoodExe(tmp), how := "curl"
+        }
+    }
+    if !ok && !cancelled {
+        Status("Trying another way...")
+        ok := WinHttpGet(), how := "WinHttp"
+    }
+    if !ok && !cancelled {
+        Status("Trying another way...")
+        try Download(url, tmp)
+        ok := GoodExe(tmp), how := "Download"
+    }
+    if cancelled || !ok {
+        try FileDelete(tmp)
+        g.Destroy()
+        StartTarget("")
+        if !cancelled && MsgBox("The download of HK-Master " ver " failed.`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+        return
+    }
+
+    ; 3) Replace the old exe (it may take a moment to unlock) and start the new version.
+    bar.Opt("-0x8"), bar.Value := 1000
+    Status("Installing...")
+    btn.Enabled := false
+    copied := false
+    Loop 50 {
+        try {
+            FileCopy(tmp, target, 1)
+            copied := true
+            break
+        }
+        Sleep 200
+    }
+    try FileDelete(tmp)
+    g.Destroy()
+    if copied
+        StartTarget("/updated")
+    else {
+        StartTarget("")
+        if MsgBox("Could not replace " target ".`n`nOpen the download page to get it yourself?"
+            , "HK-Master update", "YesNo Icon! 0x40000") = "Yes"
+            Run(RELEASES_URL)
+    }
+    return
+
+    Progress(got) {
+        if size > 0 {
+            bar.Value := Min(1000, Round(got * 1000 / size))
+            Status(Mb(got) " of " Mb(size) " MB")
+        } else
+            Status(Mb(got) " MB")
+    }
+    StartTarget(arg) {
+        try Run('"' target '"' (arg != "" ? " " arg : ""))
+    }
+    GoodExe(path) {                                 ; a whole Windows program ("MZ"), not an error page
+        try {
+            f := FileOpen(path, "r")
+            good := f.Length > 300000 && (size <= 0 || f.Length = size) && f.ReadUShort() = 0x5A4D
+            f.Close()
+            return good
+        }
+        return false
+    }
+    WinHttpGet() {                                  ; async, so the window keeps answering
+        try {
+            whr := ComObject("WinHttp.WinHttpRequest.5.1")
+            try whr.Option[9] := 0x2A00             ; TLS 1.2 + 1.3 (older Windows 10: 1.2 only)
+            catch
+                try whr.Option[9] := 0x0A00
+            whr.SetTimeouts(15000, 15000, 15000, 60000)
+            whr.Open("GET", url, true)
+            whr.SetRequestHeader("User-Agent", "HK-Master")
+            whr.Send()
+            while !whr.WaitForResponse(0) {
+                if cancelled
+                    return false
+                Sleep 100
+            }
+            if whr.Status != 200
+                return false
+            body := whr.ResponseBody                ; a byte array (SAFEARRAY of VT_UI1)
+            n := body.MaxIndex() + 1
+            p := NumGet(ComObjValue(body), 8 + A_PtrSize, "ptr")   ; SAFEARRAY.pvData
+            f := FileOpen(tmp, "w")
+            f.RawWrite(p, n)
+            f.Close()
+            Progress(n)
+            return GoodExe(tmp)
+        }
+        return false
+    }
 }
 
 ; Adds HK-Master to Windows Settings > Apps (this user only), with an Uninstall button.

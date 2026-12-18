@@ -2078,7 +2078,7 @@ PadCloseAll(list, again) {
 }
 
 PadClone(p) {
-    c := {enabled: p.enabled, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, guard: p.guard, start: p.start, holdMs: p.holdMs, keys: Map()}
+    c := {enabled: p.enabled, guard: p.guard, notice: p.notice, lockNotice: p.lockNotice, leds: p.leds, start: p.start, holdMs: p.holdMs, keys: Map()}
     for id, key in p.keys
         c.keys[id] := PadKeyClone(key)
     return c
@@ -2087,10 +2087,10 @@ PadClone(p) {
 PadLoad() {
     p := {keys: Map()}
     p.enabled := Rd("Numpad", "Enabled", 1) = 1
+    p.guard := Rd("Numpad", "Guard", 1) = 1           ; Misclick Guard, on unless turned off
     p.notice := Rd("Numpad", "Notice", 1) = 1
     p.lockNotice := Rd("Numpad", "LockNotice", 1) = 1
     p.leds := Rd("Numpad", "Leds", 1) = 1
-    p.guard := Rd("Numpad", "TypingGuard", 1) = 1
     p.start := Rd("Numpad", "Start", "keep")
     if p.start != "numbers" && p.start != "buttons"
         p.start := "keep"
@@ -2126,10 +2126,10 @@ PadSave(p) {
     try IniDelete(INI, "Numpad")
     IniWrite(1, INI, "Numpad", "Saved")
     IniWrite(p.enabled ? 1 : 0, INI, "Numpad", "Enabled")
+    IniWrite(p.guard ? 1 : 0, INI, "Numpad", "Guard")
     IniWrite(p.notice ? 1 : 0, INI, "Numpad", "Notice")
     IniWrite(p.lockNotice ? 1 : 0, INI, "Numpad", "LockNotice")
     IniWrite(p.leds ? 1 : 0, INI, "Numpad", "Leds")
-    IniWrite(p.guard ? 1 : 0, INI, "Numpad", "TypingGuard")
     IniWrite(p.start, INI, "Numpad", "Start")
     IniWrite(Round(p.holdMs), INI, "Numpad", "HoldMs")
     for id, key in p.keys
@@ -2138,7 +2138,7 @@ PadSave(p) {
 }
 
 PadSig(p) {
-    s := p.enabled "|" p.notice "|" p.lockNotice "|" p.leds "|" p.guard "|" p.start "|" Round(p.holdMs)
+    s := p.enabled "|" p.guard "|" p.notice "|" p.lockNotice "|" p.leds "|" p.start "|" Round(p.holdMs)
     for id, key in p.keys
         if PadKeyUsed(key) || key.name != "" || key.color != "" || key.icon
             s .= "`n" id "=" PadJson(key)
@@ -2289,39 +2289,6 @@ PadHot(name) {
     return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
 }
 
-; Typing Guard: is the text cursor in something you type into? A blinking caret (classic text
-; boxes, and browsers / Office through accessibility), or the focused element is a text box,
-; a document or a spreadsheet cell (UI Automation). Then the numpad keys type, not run.
-PadTyping() {
-    try {
-        if CaretGetPos(&cx, &cy)
-            return true
-    }
-    static uia := 0
-    try {
-        if !uia
-            uia := ComObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
-        el := 0
-        ComCall(8, uia, "ptr*", &el)                          ; IUIAutomation::GetFocusedElement
-        if !el
-            return false
-        ct := 0
-        try ComCall(21, el, "int*", &ct)                      ; IUIAutomationElement::get_CurrentControlType
-        ObjRelease(el)
-        return ct = 50004 || ct = 50030 || ct = 50029        ; Edit, Document, DataItem (a sheet's cell)
-    }
-    return false
-}
-
-; What the key types with Num Lock on (Num Lock is off here, so send the character itself).
-PadTypeKey(id) {
-    kd := PadKeyDef(id)
-    if id = "Enter"
-        Send("{Enter}")
-    else
-        SendText(kd.cap)
-}
-
 PadHasPause(key) {
     for lst in [key.tap, key.hold, key.tap2]
         for s in lst
@@ -2330,6 +2297,73 @@ PadHasPause(key) {
     return false
 }
 
+; ---- Misclick Guard -------------------------------------------------------------
+; With Num Lock off, a numpad key pressed while you are typing (the keyboard focus is in a text
+; box, a document or a spreadsheet cell) is most likely a number you meant to type, so it types
+; that number instead of running the button. On by default ([Numpad] Guard).
+PadTyping() {
+    static UIA := 0
+    gti := Buffer(A_PtrSize = 8 ? 72 : 48, 0)
+    NumPut("uint", gti.Size, gti)
+    if !DllCall("GetGUIThreadInfo", "uint", 0, "ptr", gti)
+        return false
+    if NumGet(gti, 4, "uint") & 0x14                            ; a menu is open
+        return false
+    if NumGet(gti, A_PtrSize = 8 ? 48 : 28, "ptr")              ; a text caret: Win32 boxes, Word, Revit fields...
+        return true
+    fg := DllCall("GetForegroundWindow", "ptr")
+    if !fg || DllCall("IsHungAppWindow", "ptr", fg) || WinGetPID(fg) = DllCall("GetCurrentProcessId")
+        return false                                            ; (UI Automation on our own window could hang)
+    el := 0
+    try {                                                       ; browsers and modern apps: ask UI Automation
+        if !UIA
+            UIA := ComObject("{e22ad333-b25f-460c-83d0-0581107395c9}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
+        ; Chromium (Chrome, Edge, Electron apps) and Firefox switch their accessibility on only when
+        ; first asked, and until then show just the window (a Pane): ask again a moment later.
+        lazy := RegExMatch(WinGetClass(fg), "^(Chrome_WidgetWin|MozillaWindowClass)")
+        loop lazy ? 6 : 1 {
+            if el
+                ObjRelease(el), el := 0
+            ComCall(8, UIA, "ptr*", &el)                        ; IUIAutomation::GetFocusedElement
+            if !el
+                return false
+            ct := PadUiaProp(el, 30003)                         ; ControlType
+            if ct != 50033                                      ; not just the window: done
+                break
+            Sleep(60)
+        }
+        hasVal := PadUiaProp(el, 30043)                         ; the Value pattern is there
+        ro := hasVal ? PadUiaProp(el, 30046) : ""               ; ... and is read-only
+        ObjRelease(el), el := 0
+        if ct = 50004                                           ; Edit
+            return !(hasVal && ro)
+        if ct = 50030 || ct = 50029 || ct = 50003               ; Document, a spreadsheet cell, a combo box
+            return hasVal && !ro
+    } catch {
+        if el
+            try ObjRelease(el)
+    }
+    return false
+}
+
+; One UI Automation property of an element (a number, true / false or text).
+PadUiaProp(el, id) {
+    v := Buffer(24, 0)
+    ComCall(10, el, "int", id, "ptr", v)                        ; GetCurrentPropertyValue
+    vt := NumGet(v, 0, "ushort")
+    r := vt = 3 ? NumGet(v, 8, "int") : vt = 11 ? NumGet(v, 8, "short") != 0 : vt = 8 ? StrGet(NumGet(v, 8, "ptr")) : ""
+    DllCall("oleaut32\VariantClear", "ptr", v)
+    return r
+}
+
+; Types what the key has on it, as if Num Lock were on.
+PadTypeKey(id) {
+    static chars := Map("Div", "/", "Mult", "*", "Sub", "-", "Add", "+", "Dot", ".")
+    if id = "Enter"
+        Send("{Enter}")
+    else
+        SendText(chars.Has(id) ? chars[id] : id)
+}
 ; Settings is in front on the Numpad page: a numpad key picks that key in the editor.
 PadEditing() => IsObject(PAD_UI) && PAD_UI.shown && SettingsGui && WinActive("ahk_id " SettingsGui.Hwnd)
 
@@ -2338,8 +2372,6 @@ PadDown(id, *) {
         st := PAD_DOWN[id]
         if A_TickCount - st.last < 1100 {
             st.last := A_TickCount
-            if st.HasOwnProp("typing")                      ; held while typing: repeat like a normal key
-                PadTypeKey(id)
             return
         }
         PAD_DOWN.Delete(id)                                 ; its "up" was missed: a new press
@@ -2351,8 +2383,9 @@ PadDown(id, *) {
         PAD_UI.pick.Call(id)
         return
     }
-    if cfg.pad.guard && PadTyping() {                       ; Typing Guard: in a text box, type the number
-        st.held := true, st.typing := true
+    if cfg.pad.guard && PadTyping() {                      ; Misclick Guard: typing, so type the number
+        st.held := true
+        PAD_DOWN.Delete(id)                                 ; (so a held key repeats like a normal one)
         PadTypeKey(id)
         return
     }
@@ -3184,7 +3217,7 @@ PadLockShow() {
     if !used
         return
     if cfg.pad.lockNotice
-        PadNotice(on ? "Numpad: numbers" : "Numpad: buttons", on ? 0xE8EF : 0xE80A)
+        PadNotice(on ? "Numpad: numbers" : "Numpad Dashboard", on ? 0xE8EF : 0xE80A)
     if cfg.pad.leds
         PadLedWave(!on)
 }
@@ -3252,11 +3285,13 @@ PadPage(g, src) {
     mk := PanelMark(g)
     SecHeader(g, "x20 y58 w150", "Numpad Dashboard")
     en := AddCheck(g, 175, 59, pad.enabled, "", 1, () => (pad.enabled := en.Value, PanelState(pAll, en.Value), ShowSegs()))
-    g.SetFont("bold")                                  ; Typing Guard: up top, where it's seen
-    guardCb := AddCheck(g, 20, 83, pad.guard, "Typing Guard: numbers in text boxes", 290, () => (pad.guard := guardCb.Value))
-    g.SetFont("norm")
+    Muted(g.AddText("x20 y84 w290", "With Num Lock off, the keys are your buttons."))
+    g.SetFont("s9 bold")                                ; Misclick Guard: up top, where it is seen
+    guardCb := AddCheck(g, 20, 108, pad.guard, "Misclick Guard", 110, () => (pad.guard := guardCb.Value))
+    g.SetFont("s9 norm")
+    Muted(g.AddText("x140 y108 w165", "In a text box, keys type numbers"))
     for kd in PAD_KEYS() {
-        x := 20 + (kd.c - 1) * 70, y := 110 + (kd.r - 1) * 70
+        x := 20 + (kd.c - 1) * 70, y := 136 + (kd.r - 1) * 70
         w := kd.cw * 62 + (kd.cw - 1) * 8, h := kd.rh * 62 + (kd.rh - 1) * 8
         pic := g.AddText("x" x " y" y " w" w " h" h " +0xD +0x100", "")
         pic.GetPos(, , &pw, &ph)
@@ -3269,26 +3304,26 @@ PadPage(g, src) {
     }
     SetTimer(BtnHoverTick, 40)
 
-    g.AddText("x20 y478 w90", "Hold for")
+    g.AddText("x20 y504 w90", "Hold for")
     holdVals := [300, 400, 500, 700, 1000]
     holdSel := 2
     for i, v in holdVals
         if v = pad.holdMs
             holdSel := i
-    holdDd := DropBtn(g, "x110 y472 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
+    holdDd := DropBtn(g, "x110 y498 w180", ["0.3 seconds", "0.4 seconds", "0.5 seconds", "0.7 seconds", "1 second"], holdSel)
     holdDd.onPick := (b, *) => (pad.holdMs := holdVals[b.sel], Hint())
-    g.AddText("x20 y512 w90", "At startup")
+    g.AddText("x20 y538 w90", "At startup")
     startVals := ["keep", "numbers", "buttons"]
     startSel := pad.start = "numbers" ? 2 : pad.start = "buttons" ? 3 : 1
-    startDd := DropBtn(g, "x110 y506 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
+    startDd := DropBtn(g, "x110 y532 w180", ["Leave Num Lock as it is", "Numbers (Num Lock on)", "Buttons (Num Lock off)"], startSel)
     startDd.onPick := (b, *) => (pad.start := startVals[b.sel])
-    noteCb := AddCheck(g, 20, 548, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
-    lockCb := AddCheck(g, 20, 574, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
-    ledCb := AddCheck(g, 20, 600, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
-    Muted(g.AddText("x20 y632 w290 h36", "With Num Lock off, the keys are your buttons. Keys with nothing to do keep their normal job."))
+    noteCb := AddCheck(g, 20, 574, pad.notice, "Show the button's name when it runs", 290, () => (pad.notice := noteCb.Value))
+    lockCb := AddCheck(g, 20, 600, pad.lockNotice, "Show when Num Lock switches", 290, () => (pad.lockNotice := lockCb.Value))
+    ledCb := AddCheck(g, 20, 626, pad.leds, "Keyboard lights wave when Num Lock switches", 290, () => (pad.leds := ledCb.Value))
+    Muted(g.AddText("x20 y658 w290", "Keys with nothing to do keep their normal job."))
 
     ; ---- Right: the editor ----
-    edSep := g.AddText("x310 y58 w1 h590"), edSep.role := "line"
+    edSep := g.AddText("x310 y58 w1 h616"), edSep.role := "line"
     g.SetFont("s10 bold")
     title := g.AddText("x330 y58 w300", "")
     g.SetFont("s9 norm")

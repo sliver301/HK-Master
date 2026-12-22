@@ -10,7 +10,7 @@
 ; call is deafened; both with a small mouse in the corner).
 ;@Ahk2Exe-SetName HK-Master
 ;@Ahk2Exe-SetDescription HK-Master
-;@Ahk2Exe-SetVersion 2.2.6
+;@Ahk2Exe-SetVersion 2.2.7
 ;@Ahk2Exe-ExeName HK-Master
 ;@Ahk2Exe-SetMainIcon icons\app.ico
 ;@Ahk2Exe-AddResource icons\tray-white.ico, 300
@@ -37,7 +37,7 @@ global DATA_DIR := INSTALL_DIR
 global INI := DATA_DIR "\HK-Master.ini"
 global RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 global UNINSTALL_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APP_NAME
-global APP_VERSION := "2.2.6"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
+global APP_VERSION := "2.2.7"                 ; keep equal to ;@Ahk2Exe-SetVersion and the GitHub release tag
 ; Updates come from the GitHub releases of the public repo (the release needs an attached HK-Master*.exe).
 global REPO_URL := "https://github.com/sliver301/HK-Master"
 global RELEASES_URL := "https://github.com/sliver301/HK-Master/releases/latest"
@@ -2159,6 +2159,17 @@ PadSave(p) {
             IniWrite(PadJson(key), INI, "Numpad", "Key_" id)
 }
 
+; The app a window belongs to. Store apps (Calculator, Photos, Settings...) are drawn inside a
+; frame owned by ApplicationFrameHost.exe; the app's own process owns the frame's CoreWindow.
+WinAppExe(hw) {
+    exe := WinGetProcessName(hw)
+    if exe = "ApplicationFrameHost.exe"
+        for c in WinGetControlsHwnd(hw)
+            try if WinGetClass(c) = "Windows.UI.Core.CoreWindow"
+                return WinGetProcessName(c)
+    return exe
+}
+
 PadTypeAppsStr(p) {
     s := ""
     for e in p.typeApps
@@ -2169,7 +2180,7 @@ PadTypeAppsStr(p) {
 ; The app in front is in the "Always type numbers" list.
 PadTypeApp() {
     try {
-        exe := WinGetProcessName("A")
+        exe := WinAppExe(WinExist("A"))
         for e in cfg.pad.typeApps
             if e = exe
                 return true
@@ -2328,7 +2339,9 @@ PadHot(name) {
         return true
     if cfg.pad.typeApps.Length && PadTypeApp()             ; an "Always type numbers" app: every key types
         return true
-    return cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
+    if cfg.pad.keys.Has(id) && PadKeyUsed(cfg.pad.keys[id])
+        return true
+    return cfg.pad.guard                                    ; no button: caught only so the Misclick Guard can type
 }
 
 PadHasPause(key) {
@@ -2411,11 +2424,78 @@ PadTyping() {
             return true
         if ct = 50030 || ct = 50029 || ct = 50003               ; Document, a spreadsheet cell, a combo box
             return hasVal && !ro
+        ; 3. An app whose job is taking digits (a calculator, a dial pad): it has a button for
+        ;    every digit 0 to 9, and reads the keys without any text box. (Not when a panel has the
+        ;    focus: a drawing area such as Revit's, in a window too big to look through quickly.)
+        if ct != 50033 && PadKeypad(UIA, fg) {
+            global GUARD_LAST := "a keypad app (buttons for every digit)"
+            return true
+        }
     } catch {
         if el
             try ObjRelease(el)
     }
     return false
+}
+
+; The window has a button for each digit 0 to 9 (named "0".."9" or "Zero".."Nine", or with an
+; automation id like Calculator's num7Button). Looks at most at 800 elements or 200 ms, and
+; remembers the answer per window (yes: 1 minute, no: 10 minutes, too big to look through: for good).
+PadKeypad(UIA, fg) {
+    static seen := Map(), walker := 0, words := 0
+    if !words {
+        words := Map(), words.CaseSense := false
+        for i, w in ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            words[w] := i - 1
+    }
+    now := A_TickCount
+    if seen.Has(fg) && now - seen[fg].t < seen[fg].keep
+        return seen[fg].v
+    if seen.Count > 40
+        seen := Map()
+    if !walker
+        ComCall(14, UIA, "ptr*", &walker)                       ; ControlViewWalker (kept)
+    root := 0
+    ComCall(6, UIA, "ptr", fg, "ptr*", &root)                   ; ElementFromHandle
+    found := Map(), stack := [], nodes := 0, slow := false
+    if root
+        stack.Push(root)
+    while stack.Length {
+        el := stack.Pop()
+        if found.Count < 10 && !slow {
+            if ++nodes > 800 || A_TickCount - now > 200
+                slow := true
+            else {
+                try {
+                    if PadUiaProp(el, 30003) = 50000 {          ; a button
+                        nm := Trim(PadUiaProp(el, 30005))
+                        if RegExMatch(nm, "^\d$")
+                            found[Integer(nm)] := 1
+                        else if words.Has(nm)
+                            found[words[nm]] := 1
+                        else if RegExMatch(PadUiaProp(el, 30011), "i)^(?:num|digit|key|btn|button)_?(\d)(?:_?button|btn)?$", &m)
+                            found[Integer(m[1])] := 1
+                    } else {
+                        ch := 0
+                        ComCall(4, walker, "ptr", el, "ptr*", &ch)      ; first child
+                        kids := []
+                        while ch {
+                            kids.Push(ch), nx := 0
+                            ComCall(6, walker, "ptr", ch, "ptr*", &nx)  ; next sibling
+                            ch := nx
+                        }
+                        i := kids.Length                        ; keep the tree order
+                        while i >= 1
+                            stack.Push(kids[i--])
+                    }
+                }
+            }
+        }
+        ObjRelease(el)
+    }
+    v := found.Count = 10
+    seen[fg] := {v: v, t: now, keep: v ? 60000 : slow ? 0x7FFFFFFF : 600000}
+    return v
 }
 
 PadClassOf(hw) {
@@ -2472,7 +2552,7 @@ PadGuardSeen(typing) {
     e := {time: FormatTime(, "HH:mm:ss"), exe: "?", win: "", focus: "", saw: GUARD_LAST, typed: typing}
     try {
         fg := WinExist("A")
-        e.exe := WinGetProcessName(fg), e.win := WinGetClass(fg)
+        e.exe := WinAppExe(fg), e.win := WinGetClass(fg)
         if (hf := ControlGetFocus(fg))
             e.focus := WinGetClass(hf)
     }
@@ -2526,8 +2606,13 @@ PadDown(id, *) {
             return
         }
     }
-    if !cfg.pad.keys.Has(id)
+    if !cfg.pad.keys.Has(id) || !PadKeyUsed(cfg.pad.keys[id]) {   ; no button (caught for the guard): its normal job
+        st.held := true
+        if PAD_DOWN.Has(id) && PAD_DOWN[id] = st
+            PAD_DOWN.Delete(id)
+        Send("{Blind}{" PadKeyDef(id).hk "}")
         return
+    }
     key := cfg.pad.keys[id]
     if PAD_RUN.Has(id) {                                    ; still running: this press stops it
         PAD_RUN.Delete(id)
@@ -8483,7 +8568,7 @@ RunningApps() {
         try {
             if WinGetPID(hwnd) = me || WinGetTitle(hwnd) = ""
                 continue
-            exe := WinGetProcessName(hwnd)
+            exe := WinAppExe(hwnd)                              ; a Store app's own exe, not its frame's
             if exe != "explorer.exe" && exe != "ApplicationFrameHost.exe" && exe != "TextInputHost.exe"
                 seen[exe] := true
         }

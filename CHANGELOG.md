@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.7
+
+**Fixed**
+- Windows Calculator: with Num Lock off, the numpad keys now type into Calculator instead of running their buttons. The Misclick Guard now also counts any app with a button for every digit 0 to 9 (calculators, dial pads) as a place you type numbers, even though it has no text box.
+- Store apps (Calculator, Photos, Settings and others) now show under their own name in the **Apps** list's app picker and in **Report**, so you can add them to the Always type list. Before, they were hidden behind the Windows frame that hosts them (ApplicationFrameHost.exe).
+- Numpad keys with no button set up (like 0 or 3 on a fresh setup) now also type their numbers in a text box when the Misclick Guard is on, for example when renaming a file or folder in Explorer. Before, they did their Num Lock off job (Insert, Page Down...) there. Outside a text box they still do that job.
+
 ## 2.2.6
 
 **New**
